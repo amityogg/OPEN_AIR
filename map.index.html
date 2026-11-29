@@ -1,0 +1,687 @@
+<!DOCTYPE html>
+<html lang="he">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Flight Patterns — שדה שיבוש</title>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/p5.js/1.9.4/p5.min.js"></script>
+  <style>
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+    html, body {
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background: #030406;
+      cursor: none;
+    }
+    canvas { display: block; }
+  </style>
+</head>
+<body>
+<script>
+  // ==========================================================
+  // פלטת צבעים והגדרות מרחב
+  // ==========================================================
+  const COLORS = {
+    bg:         [3, 4, 6],         // שחור עמוק מוחלט
+    mapLine:    [140, 165, 195],   // קווי מפה עדינים מאוד
+    mapFill:    [16, 22, 32],      // מילוי עדין לשטח היבשה
+    normal:     [235, 242, 255],   // לבן עדין (הצטברות זוהרת ב-ADD)
+    jamming:    [95, 130, 170],    // אפור-כחול מעורפל
+    spoofRed:   [255, 28, 52],     // אדום חד
+    spoofGreen: [0, 255, 115]      // ירוק זרחני
+  };
+
+  // מרכז המפה והיטל שומר פרופורציות (ללא עיוות על מסך רחב)
+  const MAP_CENTER = { lat: 31.70, lon: 34.85 };
+  const LAT_SPAN = 4.9;
+  const LON_COS = Math.cos(MAP_CENTER.lat * Math.PI / 180);
+
+  // כתובות ה-API: OpenSky ישירות מהדפדפן + airplanes.live דרך שרתי תיווך
+  const OPENSKY_API = "https://opensky-network.org/api/states/all?lamin=29.4&lomin=33.4&lamax=34.0&lomax=36.2";
+  const TARGET_API = "https://api.airplanes.live/v2/point/32.08/34.78/100";
+  const PROXY_URLS = [
+    "https://corsproxy.io/?" + encodeURIComponent(TARGET_API),
+    "https://api.allorigins.win/raw?url=" + encodeURIComponent(TARGET_API),
+    TARGET_API
+  ];
+  const POLL_INTERVAL_MS = 10000; // OpenSky מאפשר דגימה אנונימית כל 10 שניות
+
+  // ==========================================================
+  // נתוני מפת ארץ ישראל והסביבה (קואורדינטות וקטוריות [lat, lon])
+  // ==========================================================
+  const ISRAEL_OUTLINE = [
+    [33.09, 35.10], // ראש הנקרה
+    [33.10, 35.25], [33.11, 35.45], [33.28, 35.57], // מטולה
+    [33.33, 35.78], // חרמון
+    [33.12, 35.85], [32.75, 35.75], [32.70, 35.60], // רמת הגולן
+    [32.50, 35.56], [32.20, 35.55], [31.77, 35.53], // בקעת הירדן
+    [31.50, 35.48], [31.10, 35.42], // ים המלח
+    [30.70, 35.28], [30.20, 35.16], [29.55, 34.98], // הערבה
+    [29.49, 34.90], // אילת / טאבה
+    [29.95, 34.73], [30.50, 34.55], [30.88, 34.42], // גבול סיני
+    [31.22, 34.27], // רפיח
+    [31.35, 34.33], [31.52, 34.45], // חוף עזה
+    [31.67, 34.55], // אשקלון
+    [31.80, 34.63], // אשדוד
+    [32.08, 34.76], // תל אביב
+    [32.33, 34.85], // נתניה
+    [32.48, 34.89], // קיסריה
+    [32.83, 34.96], // חיפה (כרמל)
+    [32.82, 35.04], // מפרץ חיפה
+    [32.92, 35.07], // עכו
+    [33.01, 35.09], // נהריה
+    [33.09, 35.10]  // חזרה לראש הנקרה
+  ];
+
+  const COAST_NORTH = [
+    [33.09, 35.10], [33.27, 35.19], [33.56, 35.37],
+    [33.89, 35.48], [33.90, 35.55], [34.15, 35.65]
+  ];
+  const COAST_SOUTH = [
+    [31.22, 34.27], [31.13, 33.80], [31.05, 33.20]
+  ];
+
+  const KINNERET = [
+    [32.89, 35.58], [32.85, 35.64], [32.78, 35.65],
+    [32.71, 35.60], [32.75, 35.55], [32.84, 35.54]
+  ];
+
+  const DEAD_SEA = [
+    [31.76, 35.51], [31.65, 35.56], [31.40, 35.54],
+    [31.25, 35.45], [31.05, 35.42], [31.07, 35.36],
+    [31.30, 35.39], [31.55, 35.42], [31.73, 35.46]
+  ];
+
+  const LANDMARKS = [
+    { name: "TLV / BEN GURION", lat: 32.01, lon: 34.88, align: "left" },
+    { name: "HAIFA",            lat: 32.81, lon: 34.99, align: "right" },
+    { name: "JERUSALEM",        lat: 31.77, lon: 35.21, align: "left" },
+    { name: "EILAT",            lat: 29.56, lon: 34.95, align: "left" },
+    { name: "BEIRUT",           lat: 33.82, lon: 35.48, align: "left" }
+  ];
+
+  // ==========================================================
+  // שכבות ומשתני מערכת
+  // ==========================================================
+  let memoryLayer;
+  let aircraftMap = new Map();
+  let lastRawData = null;
+
+  let mode = "LIVE";         // "LIVE" | "BACKUP" | "OFFLINE" | "SIM"
+  let useGreenSpoof = false; // מקש C: אדום / ירוק זרחני
+  let showMap = true;        // מקש G: הצגה / הסתרה של המפה
+  let showHUD = true;        // מקש H: הצגה / הסתרה של שורת הסטטוס
+
+  function setup() {
+    createCanvas(windowWidth, windowHeight);
+    pixelDensity(1);
+    initMemoryLayer();
+    fetchLiveData();
+
+    setInterval(() => {
+      if (mode === "LIVE" || mode === "OFFLINE") fetchLiveData();
+    }, POLL_INTERVAL_MS);
+  }
+
+  function initMemoryLayer() {
+    memoryLayer = createGraphics(windowWidth, windowHeight);
+    memoryLayer.pixelDensity(1);
+    memoryLayer.clear();
+  }
+
+  function clearMemoryLayer() {
+    memoryLayer.blendMode(BLEND);
+    memoryLayer.clear();
+  }
+
+  function windowResized() {
+    resizeCanvas(windowWidth, windowHeight);
+    const oldMem = memoryLayer;
+    initMemoryLayer();
+    memoryLayer.image(oldMem, 0, 0, width, height);
+  }
+
+  function geoToScreen(lat, lon) {
+    const pxPerDegLat = (height * 0.90) / LAT_SPAN;
+    const pxPerDegLon = pxPerDegLat * LON_COS;
+    const x = width * 0.5 + (lon - MAP_CENTER.lon) * pxPerDegLon;
+    const y = height * 0.5 - (lat - MAP_CENTER.lat) * pxPerDegLat;
+    return { x, y };
+  }
+
+  // ==========================================================
+  // ציור מפת ארץ ישראל (שכבת רקע שקטה)
+  // ==========================================================
+  function drawIsraelMap() {
+    push();
+    fill(COLORS.mapFill[0], COLORS.mapFill[1], COLORS.mapFill[2], 145);
+    stroke(COLORS.mapLine[0], COLORS.mapLine[1], COLORS.mapLine[2], 55);
+    strokeWeight(1);
+    beginShape();
+    for (const [lat, lon] of ISRAEL_OUTLINE) {
+      const p = geoToScreen(lat, lon);
+      vertex(p.x, p.y);
+    }
+    endShape(CLOSE);
+
+    noFill();
+    stroke(COLORS.mapLine[0], COLORS.mapLine[1], COLORS.mapLine[2], 28);
+    strokeWeight(0.8);
+    beginShape();
+    for (const [lat, lon] of COAST_NORTH) {
+      const p = geoToScreen(lat, lon);
+      vertex(p.x, p.y);
+    }
+    endShape();
+
+    beginShape();
+    for (const [lat, lon] of COAST_SOUTH) {
+      const p = geoToScreen(lat, lon);
+      vertex(p.x, p.y);
+    }
+    endShape();
+
+    fill(COLORS.bg[0], COLORS.bg[1], COLORS.bg[2], 220);
+    stroke(COLORS.mapLine[0], COLORS.mapLine[1], COLORS.mapLine[2], 45);
+    strokeWeight(0.8);
+    for (const water of [KINNERET, DEAD_SEA]) {
+      beginShape();
+      for (const [lat, lon] of water) {
+        const p = geoToScreen(lat, lon);
+        vertex(p.x, p.y);
+      }
+      endShape(CLOSE);
+    }
+
+    textFont("monospace");
+    textSize(9);
+    for (const lm of LANDMARKS) {
+      const p = geoToScreen(lm.lat, lm.lon);
+      noStroke();
+      fill(COLORS.mapLine[0], COLORS.mapLine[1], COLORS.mapLine[2], 90);
+      circle(p.x, p.y, 2.5);
+
+      fill(COLORS.mapLine[0], COLORS.mapLine[1], COLORS.mapLine[2], 65);
+      if (lm.align === "right") {
+        textAlign(RIGHT, CENTER);
+        text(lm.name, p.x - 7, p.y);
+      } else {
+        textAlign(LEFT, CENTER);
+        text(lm.name, p.x + 7, p.y);
+      }
+    }
+    pop();
+  }
+
+  // ==========================================================
+  // תרגום הפורמט של OpenSky לפורמט האחיד של airplanes.live
+  // ==========================================================
+  function normalizeOpenSky(states) {
+    const M_TO_FT = 3.28084;
+    return states
+      .filter(s => s[5] != null && s[6] != null)
+      .map(s => {
+        const onGround = Boolean(s[8]);
+        const altBaro = typeof s[7] === "number" ? s[7] * M_TO_FT : null;
+        const altGeom = typeof s[13] === "number" ? s[13] * M_TO_FT : null;
+        const inferredNic = (!onGround && altBaro !== null && altGeom === null) ? 0 : 8;
+
+        return {
+          hex: s[0],
+          flight: s[1] ? s[1].trim() : "",
+          lon: s[5],
+          lat: s[6],
+          alt_baro: altBaro,
+          alt_geom: altGeom,
+          nic: inferredNic
+        };
+      });
+  }
+
+  // ==========================================================
+  // משיכת דאטה חי: 1) OpenSky ישירות  2) airplanes.live  3) backup.json
+  // ==========================================================
+  async function fetchLiveData() {
+    // 1. ניסיון ישיר מול OpenSky Network (בלי CORS Proxy)
+    try {
+      const res = await fetch(OPENSKY_API);
+      if (res.ok) {
+        const data = await res.json();
+        if (data && Array.isArray(data.states)) {
+          const normalized = normalizeOpenSky(data.states);
+          lastRawData = { ac: normalized, source: "opensky" };
+          mode = "LIVE";
+          ingestAircraft(normalized);
+          console.log("[LIVE] OpenSky:", normalized.length, "aircraft");
+          return;
+        }
+      }
+    } catch (err) {
+      console.warn("OpenSky failed, trying airplanes.live...", err.message);
+    }
+
+    // 2. ניסיון מול airplanes.live (דרך שרתי תיווך וישירות)
+    for (const url of PROXY_URLS) {
+      try {
+        const res = await fetch(url);
+        if (!res.ok) continue;
+        const data = await res.json();
+        if (data && Array.isArray(data.ac)) {
+          lastRawData = data;
+          mode = "LIVE";
+          ingestAircraft(data.ac);
+          console.log("[LIVE] airplanes.live:", data.ac.length, "aircraft");
+          return;
+        }
+      } catch (err) {
+        // ממשיך לכתובת הבאה
+      }
+    }
+
+    // 3. גיבוי מקומי (backup.json)
+    try {
+      const bRes = await fetch("backup.json");
+      if (bRes.ok) {
+        const bData = await bRes.json();
+        if (bData && Array.isArray(bData.ac)) {
+          mode = "BACKUP";
+          ingestAircraft(bData.ac);
+          return;
+        }
+      }
+    } catch (e) {}
+
+    mode = "OFFLINE";
+  }
+
+  // ==========================================================
+  // ניתוח דאטה: זיהוי טיסה תקינה, Jamming ו-Spoofing
+  // ==========================================================
+  function ingestAircraft(list) {
+    const now = millis();
+    const seenIds = new Set();
+
+    for (const raw of list) {
+      if (raw.lat == null || raw.lon == null) continue;
+      const id = raw.hex || raw.flight || String(Math.random());
+      seenIds.add(id);
+
+      const pos = geoToScreen(raw.lat, raw.lon);
+      const prev = aircraftMap.get(id);
+
+      const isJammed = (raw.nic === 0 || raw.nic === undefined || raw.nic < 4);
+
+      let altAnomaly = false;
+      if (typeof raw.alt_baro === "number" && typeof raw.alt_geom === "number") {
+        if (Math.abs(raw.alt_baro - raw.alt_geom) > 1500) altAnomaly = true;
+      }
+
+      let jumpAnomaly = false;
+      if (prev) {
+        const dLat = raw.lat - prev.lat;
+        const dLon = raw.lon - prev.lon;
+        const approxKm = Math.hypot(dLat * 111, dLon * 94);
+        if (approxKm > 25) {
+          jumpAnomaly = true;
+          etchSpoofFracture(prev.vx, prev.vy, pos.x, pos.y);
+          prev.jumpFrom = { x: prev.vx, y: prev.vy };
+          prev.jumpAlpha = 255;
+        }
+      }
+
+      const isSpoofed = altAnomaly || jumpAnomaly || Boolean(raw._simSpoof);
+      const state = isSpoofed ? "SPOOF" : (isJammed ? "JAM" : "NORMAL");
+
+      if (prev) {
+        prev.lat = raw.lat;
+        prev.lon = raw.lon;
+        prev.tx = pos.x;
+        prev.ty = pos.y;
+        prev.state = state;
+        prev.lastSeen = now;
+        if (jumpAnomaly) {
+          prev.vx = pos.x;
+          prev.vy = pos.y;
+          prev.prevVx = pos.x;
+          prev.prevVy = pos.y;
+        }
+      } else {
+        aircraftMap.set(id, {
+          id,
+          lat: raw.lat,
+          lon: raw.lon,
+          vx: pos.x,
+          vy: pos.y,
+          prevVx: pos.x,
+          prevVy: pos.y,
+          tx: pos.x,
+          ty: pos.y,
+          state,
+          seed: random(1000),
+          jumpFrom: null,
+          jumpAlpha: 0,
+          lastSeen: now
+        });
+      }
+    }
+
+    for (const [id, ac] of aircraftMap.entries()) {
+      if (!seenIds.has(id) && now - ac.lastSeen > 35000) {
+        aircraftMap.delete(id);
+      }
+    }
+  }
+
+  // ==========================================================
+  // חריטה קבועה על שכבת הזיכרון (Flight Patterns)
+  // ==========================================================
+  function etchNormalLine(x1, y1, x2, y2) {
+    const [r, g, b] = COLORS.normal;
+    memoryLayer.blendMode(ADD);
+    memoryLayer.stroke(r, g, b, 10);
+    memoryLayer.strokeWeight(2.4);
+    memoryLayer.line(x1, y1, x2, y2);
+
+    memoryLayer.stroke(r, g, b, 34);
+    memoryLayer.strokeWeight(0.65);
+    memoryLayer.line(x1, y1, x2, y2);
+  }
+
+  function etchJammingMist(x, y, seed) {
+    const [r, g, b] = COLORS.jamming;
+    memoryLayer.blendMode(ADD);
+    memoryLayer.noStroke();
+
+    const t = frameCount * 0.02 + seed;
+    const ox = (noise(t, 1) - 0.5) * 28;
+    const oy = (noise(t, 2) - 0.5) * 28;
+
+    memoryLayer.fill(r, g, b, 4);
+    memoryLayer.circle(x + ox, y + oy, random(18, 42));
+
+    for (let i = 0; i < 3; i++) {
+      const ang = random(TWO_PI);
+      const dist = random(4, 26);
+      memoryLayer.fill(r, g, b, random(12, 28));
+      memoryLayer.circle(x + cos(ang) * dist, y + sin(ang) * dist, random(0.8, 1.8));
+    }
+  }
+
+  function etchSpoofFracture(x1, y1, x2, y2) {
+    const [r, g, b] = useGreenSpoof ? COLORS.spoofGreen : COLORS.spoofRed;
+    memoryLayer.blendMode(ADD);
+
+    memoryLayer.stroke(r, g, b, 95);
+    memoryLayer.strokeWeight(0.85);
+    memoryLayer.line(x1, y1, x2, y2);
+
+    memoryLayer.stroke(r, g, b, 130);
+    memoryLayer.strokeWeight(0.8);
+    const s = 6;
+    memoryLayer.line(x2 - s, y2, x2 + s, y2);
+    memoryLayer.line(x2, y2 - s, x2, y2 + s);
+  }
+
+  // ==========================================================
+  // לולאת הציור הראשית
+  // ==========================================================
+  function draw() {
+    if (mode === "SIM") {
+      updateSimulationContinuous();
+    }
+
+    background(...COLORS.bg);
+    blendMode(BLEND);
+
+    if (showMap) {
+      drawIsraelMap();
+    }
+
+    image(memoryLayer, 0, 0);
+
+    let countNormal = 0, countJam = 0, countSpoof = 0;
+
+    for (const ac of aircraftMap.values()) {
+      ac.prevVx = ac.vx;
+      ac.prevVy = ac.vy;
+
+      const ease = mode === "SIM" ? 0.14 : 0.03;
+      ac.vx = lerp(ac.vx, ac.tx, ease);
+      ac.vy = lerp(ac.vy, ac.ty, ease);
+
+      const moved = dist(ac.prevVx, ac.prevVy, ac.vx, ac.vy);
+
+      if (ac.state === "NORMAL") {
+        countNormal++;
+        if (moved > 0.15 && moved < 80) {
+          etchNormalLine(ac.prevVx, ac.prevVy, ac.vx, ac.vy);
+        }
+        drawLiveNormal(ac);
+      } else if (ac.state === "JAM") {
+        countJam++;
+        if (frameCount % 2 === 0) {
+          etchJammingMist(ac.vx, ac.vy, ac.seed);
+        }
+        drawLiveJamming(ac);
+      } else if (ac.state === "SPOOF") {
+        countSpoof++;
+        if (moved > 0.2 && moved < 80) {
+          const [r, g, b] = useGreenSpoof ? COLORS.spoofGreen : COLORS.spoofRed;
+          memoryLayer.blendMode(ADD);
+          memoryLayer.stroke(r, g, b, 45);
+          memoryLayer.strokeWeight(0.8);
+          memoryLayer.line(
+            ac.prevVx + random(-2, 2), ac.prevVy + random(-2, 2),
+            ac.vx + random(-2, 2), ac.vy + random(-2, 2)
+          );
+        }
+        drawLiveSpoofing(ac);
+      }
+    }
+
+    if (showHUD) {
+      drawSubtleHUD(countNormal, countJam, countSpoof);
+    }
+  }
+
+  function drawLiveNormal(ac) {
+    const [r, g, b] = COLORS.normal;
+    noStroke();
+    fill(r, g, b, 45);
+    circle(ac.vx, ac.vy, 7);
+    fill(r, g, b, 230);
+    circle(ac.vx, ac.vy, 2);
+  }
+
+  function drawLiveJamming(ac) {
+    const [r, g, b] = COLORS.jamming;
+    const t = frameCount * 0.018 + ac.seed;
+    noStroke();
+    for (let rad = 64; rad > 14; rad -= 16) {
+      fill(r, g, b, 10);
+      const ox = (noise(t, rad) - 0.5) * 16;
+      const oy = (noise(t + 30, rad) - 0.5) * 16;
+      circle(ac.vx + ox, ac.vy + oy, rad);
+    }
+  }
+
+  function drawLiveSpoofing(ac) {
+    const [r, g, b] = useGreenSpoof ? COLORS.spoofGreen : COLORS.spoofRed;
+
+    if (ac.jumpFrom && ac.jumpAlpha > 5) {
+      stroke(r, g, b, ac.jumpAlpha);
+      strokeWeight(1.3);
+      line(ac.jumpFrom.x, ac.jumpFrom.y, ac.vx, ac.vy);
+      ac.jumpAlpha *= 0.94;
+    }
+
+    for (let i = 0; i < 3; i++) {
+      const gy = ac.vy + random(-18, 18);
+      const gw = random(14, 52);
+      const gx = ac.vx - gw / 2 + random(-10, 10);
+      stroke(r, g, b, random(150, 255));
+      strokeWeight(random(0.8, 1.8));
+      line(gx, gy, gx + gw, gy);
+    }
+
+    stroke(r, g, b, 255);
+    strokeWeight(1.4);
+    const s = 8;
+    line(ac.vx - s, ac.vy, ac.vx + s, ac.vy);
+    line(ac.vx, ac.vy - s, ac.vx, ac.vy + s);
+  }
+
+  function drawSubtleHUD(n, j, s) {
+    const spoofCol = useGreenSpoof ? COLORS.spoofGreen : COLORS.spoofRed;
+    textFont("monospace");
+    textSize(11);
+    noStroke();
+
+    const y = height - 20;
+    fill(mode === "OFFLINE" ? color(255, 140, 60, 220) : color(255, 110));
+    text(`[${mode}]`, 24, y);
+
+    fill(...COLORS.normal, 180);
+    text(`NORMAL ${n}`, 105, y);
+
+    fill(...COLORS.jamming, 220);
+    text(`JAMMING ${j}`, 195, y);
+
+    fill(...spoofCol, 240);
+    text(`SPOOFING ${s}`, 295, y);
+
+    fill(255, 65);
+    textAlign(RIGHT);
+    text("F: Fullscreen | G: Map | M: Live/Sim | C: Red/Green | X: Clear | R: Save JSON | H: Hide", width - 24, y);
+    textAlign(LEFT);
+  }
+
+  // ==========================================================
+  // סימולציה ריאליסטית של נתיבי ישראל (מופעלת ידנית במקש M)
+  // ==========================================================
+  let simPlanes = [];
+  const HUB_TLV = { lat: 32.01, lon: 34.88 };
+  const SPOOF_BEIRUT = { lat: 33.82, lon: 35.48 };
+  const SPOOF_SEA = { lat: 32.15, lon: 33.90 };
+
+  const CORRIDORS = [
+    { from: { lat: 32.8, lon: 33.2 }, to: HUB_TLV },
+    { from: { lat: 32.1, lon: 33.2 }, to: HUB_TLV },
+    { from: { lat: 31.4, lon: 33.4 }, to: HUB_TLV },
+    { from: HUB_TLV, to: { lat: 29.6, lon: 35.0 } },
+    { from: { lat: 33.6, lon: 34.1 }, to: { lat: 31.0, lon: 34.4 } },
+    { from: { lat: 33.7, lon: 34.7 }, to: HUB_TLV },
+    { from: { lat: 31.7, lon: 36.0 }, to: { lat: 33.3, lon: 35.8 } }
+  ];
+
+  function initSimulation() {
+    mode = "SIM";
+    simPlanes = [];
+    for (let i = 0; i < 36; i++) {
+      simPlanes.push(createSimPlane("SIM" + i));
+    }
+  }
+
+  function createSimPlane(hex) {
+    const c = random(CORRIDORS);
+    const reverse = random() < 0.5;
+    const start = reverse ? c.to : c.from;
+    const end = reverse ? c.from : c.to;
+
+    const spreadLat = random(-0.18, 0.18);
+    const spreadLon = random(-0.18, 0.18);
+    const t = random(0, 1);
+
+    return {
+      hex,
+      sLat: start.lat + spreadLat * 0.4,
+      sLon: start.lon + spreadLon * 0.4,
+      eLat: end.lat + spreadLat,
+      eLon: end.lon + spreadLon,
+      curveOffset: random(-0.16, 0.16),
+      t,
+      speed: random(0.0008, 0.0022),
+      spoofTimer: 0,
+      spoofTarget: null
+    };
+  }
+
+  function updateSimulationContinuous() {
+    const batch = [];
+
+    for (let i = 0; i < simPlanes.length; i++) {
+      const p = simPlanes[i];
+      p.t += p.speed;
+
+      if (p.t >= 1) {
+        aircraftMap.delete(p.hex);
+        simPlanes[i] = createSimPlane("SIM_" + frameCount + "_" + i);
+        continue;
+      }
+
+      let lat = lerp(p.sLat, p.eLat, p.t) + sin(p.t * PI) * p.curveOffset;
+      let lon = lerp(p.sLon, p.eLon, p.t) + sin(p.t * PI) * (p.curveOffset * 0.7);
+
+      let nic = (lat > 32.55 && lon > 34.45) ? 0 : 9;
+      let isSpoof = false;
+
+      if (p.spoofTimer > 0) {
+        p.spoofTimer--;
+        lat = p.spoofTarget.lat + random(-0.02, 0.02);
+        lon = p.spoofTarget.lon + random(-0.02, 0.02);
+        isSpoof = true;
+      } else if (lat > 32.2 && random() < 0.0018) {
+        p.spoofTimer = floor(random(35, 75));
+        p.spoofTarget = random() < 0.65 ? SPOOF_BEIRUT : SPOOF_SEA;
+        lat = p.spoofTarget.lat;
+        lon = p.spoofTarget.lon;
+        isSpoof = true;
+      }
+
+      batch.push({
+        hex: p.hex,
+        lat,
+        lon,
+        nic,
+        alt_baro: 28000,
+        alt_geom: isSpoof ? 36000 : 28050,
+        _simSpoof: isSpoof
+      });
+    }
+
+    ingestAircraft(batch);
+  }
+
+  // ==========================================================
+  // מקשי שליטה
+  // ==========================================================
+  function keyPressed() {
+    if (key === 'f' || key === 'F') {
+      fullscreen(!fullscreen());
+    } else if (key === 'g' || key === 'G') {
+      showMap = !showMap;
+    } else if (key === 'c' || key === 'C') {
+      useGreenSpoof = !useGreenSpoof;
+    } else if (key === 'h' || key === 'H') {
+      showHUD = !showHUD;
+    } else if (key === 'x' || key === 'X') {
+      clearMemoryLayer();
+    } else if (key === 'm' || key === 'M') {
+      clearMemoryLayer();
+      aircraftMap.clear();
+      if (mode === "SIM") {
+        mode = "LIVE";
+        fetchLiveData();
+      } else {
+        initSimulation();
+      }
+    } else if (key === 'r' || key === 'R') {
+      if (lastRawData) {
+        saveJSON(lastRawData, "backup.json");
+      }
+    }
+  }
+</script>
+</body>
+</html>
