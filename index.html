@@ -45,7 +45,7 @@
     "https://api.allorigins.win/raw?url=" + encodeURIComponent(TARGET_API),
     TARGET_API
   ];
-  const POLL_INTERVAL_MS = 10000; // OpenSky מאפשר דגימה אנונימית כל 10 שניות
+  const POLL_INTERVAL_MS = 10000;
 
   // ==========================================================
   // נתוני מפת ארץ ישראל והסביבה (קואורדינטות וקטוריות [lat, lon])
@@ -109,6 +109,7 @@
   let lastRawData = null;
 
   let mode = "LIVE";         // "LIVE" | "BACKUP" | "OFFLINE" | "SIM"
+  let lastError = "";        // פירוט השגיאות להצגה על המסך במצב OFFLINE
   let useGreenSpoof = false; // מקש C: אדום / ירוק זרחני
   let showMap = true;        // מקש G: הצגה / הסתרה של המפה
   let showHUD = true;        // מקש H: הצגה / הסתרה של שורת הסטטוס
@@ -240,10 +241,12 @@
   }
 
   // ==========================================================
-  // משיכת דאטה חי: 1) OpenSky ישירות  2) airplanes.live  3) backup.json
+  // משיכת דאטה חי עם תיעוד שגיאות מדויק למסך
   // ==========================================================
   async function fetchLiveData() {
-    // 1. ניסיון ישיר מול OpenSky Network (בלי CORS Proxy)
+    const errors = [];
+
+    // 1. ניסיון ישיר מול OpenSky Network
     try {
       const res = await fetch(OPENSKY_API);
       if (res.ok) {
@@ -252,30 +255,39 @@
           const normalized = normalizeOpenSky(data.states);
           lastRawData = { ac: normalized, source: "opensky" };
           mode = "LIVE";
+          lastError = "";
           ingestAircraft(normalized);
-          console.log("[LIVE] OpenSky:", normalized.length, "aircraft");
           return;
         }
+        errors.push("OpenSky: empty");
+      } else {
+        errors.push(`OpenSky: HTTP ${res.status}`);
       }
     } catch (err) {
-      console.warn("OpenSky failed, trying airplanes.live...", err.message);
+      errors.push(`OpenSky: ${err.message}`);
     }
 
     // 2. ניסיון מול airplanes.live (דרך שרתי תיווך וישירות)
-    for (const url of PROXY_URLS) {
+    for (let i = 0; i < PROXY_URLS.length; i++) {
+      const url = PROXY_URLS[i];
+      const label = i === 0 ? "Proxy1" : (i === 1 ? "Proxy2" : "Direct");
       try {
         const res = await fetch(url);
-        if (!res.ok) continue;
-        const data = await res.json();
-        if (data && Array.isArray(data.ac)) {
-          lastRawData = data;
-          mode = "LIVE";
-          ingestAircraft(data.ac);
-          console.log("[LIVE] airplanes.live:", data.ac.length, "aircraft");
-          return;
+        if (res.ok) {
+          const data = await res.json();
+          if (data && Array.isArray(data.ac)) {
+            lastRawData = data;
+            mode = "LIVE";
+            lastError = "";
+            ingestAircraft(data.ac);
+            return;
+          }
+          errors.push(`${label}: bad JSON`);
+        } else {
+          errors.push(`${label}: HTTP ${res.status}`);
         }
       } catch (err) {
-        // ממשיך לכתובת הבאה
+        errors.push(`${label}: blocked`);
       }
     }
 
@@ -286,13 +298,20 @@
         const bData = await bRes.json();
         if (bData && Array.isArray(bData.ac)) {
           mode = "BACKUP";
+          lastError = "";
           ingestAircraft(bData.ac);
           return;
         }
+        errors.push("Backup: invalid format (no 'ac' array)");
+      } else {
+        errors.push(`Backup: HTTP ${bRes.status}`);
       }
-    } catch (e) {}
+    } catch (err) {
+      errors.push(`Backup: ${err.message}`);
+    }
 
     mode = "OFFLINE";
+    lastError = errors.join(" | ");
   }
 
   // ==========================================================
@@ -555,6 +574,13 @@
     textAlign(RIGHT);
     text("F: Fullscreen | G: Map | M: Live/Sim | C: Red/Green | X: Clear | R: Save JSON | H: Hide", width - 24, y);
     textAlign(LEFT);
+
+    // הצגת סיבת השגיאה המדויקת מעל שורת הסטטוס במצב OFFLINE
+    if (mode === "OFFLINE" && lastError) {
+      fill(255, 140, 60, 220);
+      textSize(10);
+      text(`ERR: ${lastError}`, 24, y - 18);
+    }
   }
 
   // ==========================================================
@@ -577,6 +603,7 @@
 
   function initSimulation() {
     mode = "SIM";
+    lastError = "";
     simPlanes = [];
     for (let i = 0; i < 36; i++) {
       simPlanes.push(createSimPlane("SIM" + i));
@@ -672,6 +699,7 @@
       aircraftMap.clear();
       if (mode === "SIM") {
         mode = "LIVE";
+        lastError = "";
         fetchLiveData();
       } else {
         initSimulation();
