@@ -37,14 +37,14 @@
   const LAT_SPAN = 4.9;
   const LON_COS = Math.cos(MAP_CENTER.lat * Math.PI / 180);
 
-  // כתובות ה-API: OpenSky ישירות מהדפדפן + airplanes.live דרך שרתי תיווך
-  const OPENSKY_API = "https://opensky-network.org/api/states/all?lamin=29.4&lomin=33.4&lamax=34.0&lomax=36.2";
-  const TARGET_API = "https://api.airplanes.live/v2/point/32.08/34.78/100";
-  const PROXY_URLS = [
-    "https://corsproxy.io/?" + encodeURIComponent(TARGET_API),
-    "https://api.allorigins.win/raw?url=" + encodeURIComponent(TARGET_API),
-    TARGET_API
+  // כתובות ה-API: adsb.lol ישירות + דרך שרתי תיווך, וגיבוי של OpenSky
+  const TARGET_API = "https://api.adsb.lol/v2/point/32.08/34.78/100";
+  const ADSB_URLS = [
+    { label: "adsb.lol", url: TARGET_API },
+    { label: "Proxy1",   url: "https://corsproxy.io/?" + encodeURIComponent(TARGET_API) },
+    { label: "Proxy2",   url: "https://api.allorigins.win/raw?url=" + encodeURIComponent(TARGET_API) }
   ];
+  const OPENSKY_API = "https://opensky-network.org/api/states/all?lamin=29.4&lomin=33.4&lamax=34.0&lomax=36.2";
   const POLL_INTERVAL_MS = 10000;
 
   // ==========================================================
@@ -216,7 +216,7 @@
   }
 
   // ==========================================================
-  // תרגום הפורמט של OpenSky לפורמט האחיד של airplanes.live
+  // תרגום הפורמט של OpenSky לפורמט האחיד של adsb.lol
   // ==========================================================
   function normalizeOpenSky(states) {
     const M_TO_FT = 3.28084;
@@ -241,12 +241,34 @@
   }
 
   // ==========================================================
-  // משיכת דאטה חי עם תיעוד שגיאות מדויק למסך
+  // משיכת דאטה חי: 1) adsb.lol  2) OpenSky  3) backup.json
   // ==========================================================
   async function fetchLiveData() {
     const errors = [];
 
-    // 1. ניסיון ישיר מול OpenSky Network
+    // 1. ניסיון מול adsb.lol (ישירות ודרך שרתי תיווך)
+    for (const entry of ADSB_URLS) {
+      try {
+        const res = await fetch(entry.url);
+        if (res.ok) {
+          const data = await res.json();
+          if (data && Array.isArray(data.ac)) {
+            lastRawData = data;
+            mode = "LIVE";
+            lastError = "";
+            ingestAircraft(data.ac);
+            return;
+          }
+          errors.push(`${entry.label}: bad JSON`);
+        } else {
+          errors.push(`${entry.label}: HTTP ${res.status}`);
+        }
+      } catch (err) {
+        errors.push(`${entry.label}: blocked`);
+      }
+    }
+
+    // 2. גיבוי חי מול OpenSky Network
     try {
       const res = await fetch(OPENSKY_API);
       if (res.ok) {
@@ -267,30 +289,6 @@
       errors.push(`OpenSky: ${err.message}`);
     }
 
-    // 2. ניסיון מול airplanes.live (דרך שרתי תיווך וישירות)
-    for (let i = 0; i < PROXY_URLS.length; i++) {
-      const url = PROXY_URLS[i];
-      const label = i === 0 ? "Proxy1" : (i === 1 ? "Proxy2" : "Direct");
-      try {
-        const res = await fetch(url);
-        if (res.ok) {
-          const data = await res.json();
-          if (data && Array.isArray(data.ac)) {
-            lastRawData = data;
-            mode = "LIVE";
-            lastError = "";
-            ingestAircraft(data.ac);
-            return;
-          }
-          errors.push(`${label}: bad JSON`);
-        } else {
-          errors.push(`${label}: HTTP ${res.status}`);
-        }
-      } catch (err) {
-        errors.push(`${label}: blocked`);
-      }
-    }
-
     // 3. גיבוי מקומי (backup.json)
     try {
       const bRes = await fetch("backup.json");
@@ -302,7 +300,7 @@
           ingestAircraft(bData.ac);
           return;
         }
-        errors.push("Backup: invalid format (no 'ac' array)");
+        errors.push("Backup: invalid format");
       } else {
         errors.push(`Backup: HTTP ${bRes.status}`);
       }
@@ -575,7 +573,6 @@
     text("F: Fullscreen | G: Map | M: Live/Sim | C: Red/Green | X: Clear | R: Save JSON | H: Hide", width - 24, y);
     textAlign(LEFT);
 
-    // הצגת סיבת השגיאה המדויקת מעל שורת הסטטוס במצב OFFLINE
     if (mode === "OFFLINE" && lastError) {
       fill(255, 140, 60, 220);
       textSize(10);
