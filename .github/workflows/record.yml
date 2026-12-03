@@ -1,0 +1,63 @@
+name: Record Israeli Airspace Data
+
+on:
+  schedule:
+    - cron: '*/15 * * * *' # רץ אוטומטית כל 15 דקות
+  workflow_dispatch:        # מאפשר להריץ ידנית בלחיצת כפתור לבדיקה
+
+permissions:
+  contents: write           # מאפשר לאוטומציה לשמור קבצים בריפו
+
+jobs:
+  record:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Fetch and append flight data
+        run: |
+          python3 -c '
+          import json, urllib.request, time, os
+
+          url = "https://api.adsb.lol/v2/point/32.08/34.78/100"
+          req = urllib.request.Request(url, headers={"User-Agent": "FlightPatterns-Art-Project"})
+          with urllib.request.urlopen(req, timeout=20) as res:
+              raw = json.loads(res.read().decode("utf-8"))
+
+          # שומרים רק את השדות הרלוונטיים כדי שהקובץ יישאר קל ומהיר
+          fields = ("hex", "lat", "lon", "nic", "alt_baro", "alt_geom", "t", "baro_rate")
+          cleaned = [
+              {k: ac[k] for k in fields if k in ac}
+              for ac in raw.get("ac", [])
+              if "lat" in ac and "lon" in ac
+          ]
+
+          # טוענים היסטוריה קיימת או מתחילים רשימה חדשה
+          history = []
+          if os.path.exists("history.json"):
+              try:
+                  with open("history.json", "r", encoding="utf-8") as f:
+                      history = json.load(f)
+              except Exception:
+                  history = []
+
+          history.append({
+              "ts": int(time.time()),
+              "ac": cleaned
+          })
+
+          # שומרים עד 700 דגימות אחרונות (~שבוע שלם כל 15 דקות)
+          history = history[-700:]
+
+          with open("history.json", "w", encoding="utf-8") as f:
+              json.dump(history, f, separators=(",", ":"))
+          '
+
+      - name: Commit updated history
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add history.json
+          git diff --staged --quiet || git commit -m "Record flight snapshot"
+          git push
