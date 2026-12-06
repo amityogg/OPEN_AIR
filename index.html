@@ -37,41 +37,31 @@
   const LAT_SPAN = 4.9;
   const LON_COS = Math.cos(MAP_CENTER.lat * Math.PI / 180);
 
-  // כתובות ה-API: adsb.lol ישירות + דרך שרתי תיווך, וגיבוי של OpenSky
-  const TARGET_API = "https://api.adsb.lol/v2/point/32.08/34.78/100";
-  const ADSB_URLS = [
-    { label: "adsb.lol", url: TARGET_API },
-    { label: "Proxy1",   url: "https://corsproxy.io/?" + encodeURIComponent(TARGET_API) },
-    { label: "Proxy2",   url: "https://api.allorigins.win/raw?url=" + encodeURIComponent(TARGET_API) }
-  ];
-  const OPENSKY_API = "https://opensky-network.org/api/states/all?lamin=29.4&lomin=33.4&lamax=34.0&lomax=36.2";
-  const POLL_INTERVAL_MS = 10000;
-
   // ==========================================================
   // נתוני מפת ארץ ישראל והסביבה (קואורדינטות וקטוריות [lat, lon])
   // ==========================================================
   const ISRAEL_OUTLINE = [
-    [33.09, 35.10], // ראש הנקרה
-    [33.10, 35.25], [33.11, 35.45], [33.28, 35.57], // מטולה
-    [33.33, 35.78], // חרמון
-    [33.12, 35.85], [32.75, 35.75], [32.70, 35.60], // רמת הגולן
-    [32.50, 35.56], [32.20, 35.55], [31.77, 35.53], // בקעת הירדן
-    [31.50, 35.48], [31.10, 35.42], // ים המלח
-    [30.70, 35.28], [30.20, 35.16], [29.55, 34.98], // הערבה
-    [29.49, 34.90], // אילת / טאבה
-    [29.95, 34.73], [30.50, 34.55], [30.88, 34.42], // גבול סיני
-    [31.22, 34.27], // רפיח
-    [31.35, 34.33], [31.52, 34.45], // חוף עזה
-    [31.67, 34.55], // אשקלון
-    [31.80, 34.63], // אשדוד
-    [32.08, 34.76], // תל אביב
-    [32.33, 34.85], // נתניה
-    [32.48, 34.89], // קיסריה
-    [32.83, 34.96], // חיפה (כרמל)
-    [32.82, 35.04], // מפרץ חיפה
-    [32.92, 35.07], // עכו
-    [33.01, 35.09], // נהריה
-    [33.09, 35.10]  // חזרה לראש הנקרה
+    [33.09, 35.10],
+    [33.10, 35.25], [33.11, 35.45], [33.28, 35.57],
+    [33.33, 35.78],
+    [33.12, 35.85], [32.75, 35.75], [32.70, 35.60],
+    [32.50, 35.56], [32.20, 35.55], [31.77, 35.53],
+    [31.50, 35.48], [31.10, 35.42],
+    [30.70, 35.28], [30.20, 35.16], [29.55, 34.98],
+    [29.49, 34.90],
+    [29.95, 34.73], [30.50, 34.55], [30.88, 34.42],
+    [31.22, 34.27],
+    [31.35, 34.33], [31.52, 34.45],
+    [31.67, 34.55],
+    [31.80, 34.63],
+    [32.08, 34.76],
+    [32.33, 34.85],
+    [32.48, 34.89],
+    [32.83, 34.96],
+    [32.82, 35.04],
+    [32.92, 35.07],
+    [33.01, 35.09],
+    [33.09, 35.10]
   ];
 
   const COAST_NORTH = [
@@ -102,27 +92,29 @@
   ];
 
   // ==========================================================
-  // שכבות ומשתני מערכת
+  // שכבות ומשתני מערכת + ניגון הקלטה
   // ==========================================================
   let memoryLayer;
   let aircraftMap = new Map();
-  let lastRawData = null;
 
-  let mode = "LIVE";         // "LIVE" | "BACKUP" | "OFFLINE" | "SIM"
-  let lastError = "";        // פירוט השגיאות להצגה על המסך במצב OFFLINE
-  let useGreenSpoof = false; // מקש C: אדום / ירוק זרחני
-  let showMap = true;        // מקש G: הצגה / הסתרה של המפה
-  let showHUD = true;        // מקש H: הצגה / הסתרה של שורת הסטטוס
+  let historyData = [];       // מערך הדגימות מ-history.json
+  let historyIndex = 0;       // הדגימה הנוכחית שמתנגנת
+  let currentTimestamp = 0;   // חותמת הזמן של הדגימה הנוכחית
+  let stepIntervalMs = 650;   // מהירות מעבר בין דגימות (מילישניות)
+  let lastStepTime = 0;
+  let isPaused = false;
+
+  let mode = "LOADING";       // "LOADING" | "HISTORY" | "BACKUP" | "OFFLINE" | "SIM"
+  let lastError = "";
+  let useGreenSpoof = false;  // מקש C: אדום / ירוק זרחני
+  let showMap = true;         // מקש G: הצגה / הסתרה של המפה
+  let showHUD = true;         // מקש H: הצגה / הסתרה של שורת הסטטוס
 
   function setup() {
     createCanvas(windowWidth, windowHeight);
     pixelDensity(1);
     initMemoryLayer();
-    fetchLiveData();
-
-    setInterval(() => {
-      if (mode === "LIVE" || mode === "OFFLINE") fetchLiveData();
-    }, POLL_INTERVAL_MS);
+    loadHistoryData();
   }
 
   function initMemoryLayer() {
@@ -132,6 +124,7 @@
   }
 
   function clearMemoryLayer() {
+    if (!memoryLayer) return;
     memoryLayer.blendMode(BLEND);
     memoryLayer.clear();
   }
@@ -140,7 +133,7 @@
     resizeCanvas(windowWidth, windowHeight);
     const oldMem = memoryLayer;
     initMemoryLayer();
-    memoryLayer.image(oldMem, 0, 0, width, height);
+    if (oldMem) memoryLayer.image(oldMem, 0, 0, width, height);
   }
 
   function geoToScreen(lat, lon) {
@@ -149,6 +142,68 @@
     const x = width * 0.5 + (lon - MAP_CENTER.lon) * pxPerDegLon;
     const y = height * 0.5 - (lat - MAP_CENTER.lat) * pxPerDegLat;
     return { x, y };
+  }
+
+  // ==========================================================
+  // טעינת ההקלטה (history.json) עם גיבוי ל-backup.json
+  // ==========================================================
+  async function loadHistoryData() {
+    mode = "LOADING";
+    lastError = "";
+
+    try {
+      const res = await fetch("history.json?t=" + Date.now());
+      if (res.ok) {
+        const data = await res.json();
+        if (Array.isArray(data) && data.length > 0) {
+          historyData = data;
+          historyIndex = 0;
+          mode = "HISTORY";
+          playHistorySnapshot(0);
+          lastStepTime = millis();
+          return;
+        }
+        lastError = "history.json is empty";
+      } else {
+        lastError = `history.json: HTTP ${res.status}`;
+      }
+    } catch (err) {
+      lastError = `history.json: ${err.message}`;
+    }
+
+    // גיבוי ל-backup.json אם history.json לא זמין
+    try {
+      const bRes = await fetch("backup.json");
+      if (bRes.ok) {
+        const bData = await bRes.json();
+        if (bData && Array.isArray(bData.ac)) {
+          mode = "BACKUP";
+          lastError = "";
+          ingestAircraft(bData.ac);
+          return;
+        }
+      }
+    } catch (err) {
+      lastError += ` | backup.json: ${err.message}`;
+    }
+
+    mode = "OFFLINE";
+  }
+
+  function playHistorySnapshot(idx) {
+    if (!historyData.length) return;
+    const snap = historyData[idx];
+    currentTimestamp = snap.ts || 0;
+    if (Array.isArray(snap.ac)) {
+      ingestAircraft(snap.ac);
+    }
+  }
+
+  function formatTimestamp(ts) {
+    if (!ts) return "";
+    const d = new Date(ts * 1000);
+    const pad = (n) => String(n).padStart(2, "0");
+    return `${pad(d.getDate())}/${pad(d.getMonth() + 1)} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
   }
 
   // ==========================================================
@@ -216,108 +271,14 @@
   }
 
   // ==========================================================
-  // תרגום הפורמט של OpenSky לפורמט האחיד של adsb.lol
-  // ==========================================================
-  function normalizeOpenSky(states) {
-    const M_TO_FT = 3.28084;
-    return states
-      .filter(s => s[5] != null && s[6] != null)
-      .map(s => {
-        const onGround = Boolean(s[8]);
-        const altBaro = typeof s[7] === "number" ? s[7] * M_TO_FT : null;
-        const altGeom = typeof s[13] === "number" ? s[13] * M_TO_FT : null;
-        const inferredNic = (!onGround && altBaro !== null && altGeom === null) ? 0 : 8;
-
-        return {
-          hex: s[0],
-          flight: s[1] ? s[1].trim() : "",
-          lon: s[5],
-          lat: s[6],
-          alt_baro: altBaro,
-          alt_geom: altGeom,
-          nic: inferredNic
-        };
-      });
-  }
-
-  // ==========================================================
-  // משיכת דאטה חי: 1) adsb.lol  2) OpenSky  3) backup.json
-  // ==========================================================
-  async function fetchLiveData() {
-    const errors = [];
-
-    // 1. ניסיון מול adsb.lol (ישירות ודרך שרתי תיווך)
-    for (const entry of ADSB_URLS) {
-      try {
-        const res = await fetch(entry.url);
-        if (res.ok) {
-          const data = await res.json();
-          if (data && Array.isArray(data.ac)) {
-            lastRawData = data;
-            mode = "LIVE";
-            lastError = "";
-            ingestAircraft(data.ac);
-            return;
-          }
-          errors.push(`${entry.label}: bad JSON`);
-        } else {
-          errors.push(`${entry.label}: HTTP ${res.status}`);
-        }
-      } catch (err) {
-        errors.push(`${entry.label}: blocked`);
-      }
-    }
-
-    // 2. גיבוי חי מול OpenSky Network
-    try {
-      const res = await fetch(OPENSKY_API);
-      if (res.ok) {
-        const data = await res.json();
-        if (data && Array.isArray(data.states)) {
-          const normalized = normalizeOpenSky(data.states);
-          lastRawData = { ac: normalized, source: "opensky" };
-          mode = "LIVE";
-          lastError = "";
-          ingestAircraft(normalized);
-          return;
-        }
-        errors.push("OpenSky: empty");
-      } else {
-        errors.push(`OpenSky: HTTP ${res.status}`);
-      }
-    } catch (err) {
-      errors.push(`OpenSky: ${err.message}`);
-    }
-
-    // 3. גיבוי מקומי (backup.json)
-    try {
-      const bRes = await fetch("backup.json");
-      if (bRes.ok) {
-        const bData = await bRes.json();
-        if (bData && Array.isArray(bData.ac)) {
-          mode = "BACKUP";
-          lastError = "";
-          ingestAircraft(bData.ac);
-          return;
-        }
-        errors.push("Backup: invalid format");
-      } else {
-        errors.push(`Backup: HTTP ${bRes.status}`);
-      }
-    } catch (err) {
-      errors.push(`Backup: ${err.message}`);
-    }
-
-    mode = "OFFLINE";
-    lastError = errors.join(" | ");
-  }
-
-  // ==========================================================
   // ניתוח דאטה: זיהוי טיסה תקינה, Jamming ו-Spoofing
   // ==========================================================
   function ingestAircraft(list) {
     const now = millis();
     const seenIds = new Set();
+
+    // במצב היסטוריה (כל 15 דקות) מטוס רגיל יכול לעבור ~220 ק"מ בין דגימות
+    const jumpThresholdKm = (mode === "HISTORY") ? 350 : 25;
 
     for (const raw of list) {
       if (raw.lat == null || raw.lon == null) continue;
@@ -339,7 +300,7 @@
         const dLat = raw.lat - prev.lat;
         const dLon = raw.lon - prev.lon;
         const approxKm = Math.hypot(dLat * 111, dLon * 94);
-        if (approxKm > 25) {
+        if (approxKm > jumpThresholdKm) {
           jumpAnomaly = true;
           etchSpoofFracture(prev.vx, prev.vy, pos.x, pos.y);
           prev.jumpFrom = { x: prev.vx, y: prev.vy };
@@ -383,8 +344,10 @@
       }
     }
 
+    // הסרת מטוסים שכבר לא נמצאים בדגימה הנוכחית
+    const expireMs = (mode === "HISTORY") ? stepIntervalMs * 1.5 : 35000;
     for (const [id, ac] of aircraftMap.entries()) {
-      if (!seenIds.has(id) && now - ac.lastSeen > 35000) {
+      if (!seenIds.has(id) && now - ac.lastSeen > expireMs) {
         aircraftMap.delete(id);
       }
     }
@@ -444,8 +407,18 @@
   // לולאת הציור הראשית
   // ==========================================================
   function draw() {
-    if (mode === "SIM") {
+    if (mode === "SIM" && !isPaused) {
       updateSimulationContinuous();
+    } else if (mode === "HISTORY" && !isPaused && historyData.length > 0) {
+      if (millis() - lastStepTime >= stepIntervalMs) {
+        lastStepTime = millis();
+        historyIndex++;
+        if (historyIndex >= historyData.length) {
+          historyIndex = 0;
+          aircraftMap.clear(); // מונע מתיחת קווים מסוף השבוע חזרה לתחילתו
+        }
+        playHistorySnapshot(historyIndex);
+      }
     }
 
     background(...COLORS.bg);
@@ -463,27 +436,30 @@
       ac.prevVx = ac.vx;
       ac.prevVy = ac.vy;
 
-      const ease = mode === "SIM" ? 0.14 : 0.03;
-      ac.vx = lerp(ac.vx, ac.tx, ease);
-      ac.vy = lerp(ac.vy, ac.ty, ease);
+      const ease = (mode === "SIM") ? 0.14 : (mode === "HISTORY" ? 0.12 : 0.03);
+      if (!isPaused) {
+        ac.vx = lerp(ac.vx, ac.tx, ease);
+        ac.vy = lerp(ac.vy, ac.ty, ease);
+      }
 
       const moved = dist(ac.prevVx, ac.prevVy, ac.vx, ac.vy);
+      const maxEtchStep = (mode === "HISTORY") ? 260 : 80;
 
       if (ac.state === "NORMAL") {
         countNormal++;
-        if (moved > 0.15 && moved < 80) {
+        if (!isPaused && moved > 0.15 && moved < maxEtchStep) {
           etchNormalLine(ac.prevVx, ac.prevVy, ac.vx, ac.vy);
         }
         drawLiveNormal(ac);
       } else if (ac.state === "JAM") {
         countJam++;
-        if (frameCount % 2 === 0) {
+        if (!isPaused && frameCount % 2 === 0) {
           etchJammingMist(ac.vx, ac.vy, ac.seed);
         }
         drawLiveJamming(ac);
       } else if (ac.state === "SPOOF") {
         countSpoof++;
-        if (moved > 0.2 && moved < 80) {
+        if (!isPaused && moved > 0.2 && moved < maxEtchStep) {
           const [r, g, b] = useGreenSpoof ? COLORS.spoofGreen : COLORS.spoofRed;
           memoryLayer.blendMode(ADD);
           memoryLayer.stroke(r, g, b, 45);
@@ -556,21 +532,29 @@
     noStroke();
 
     const y = height - 20;
-    fill(mode === "OFFLINE" ? color(255, 140, 60, 220) : color(255, 110));
-    text(`[${mode}]`, 24, y);
+    let statusLabel = `[${mode}]`;
+    if (mode === "HISTORY") {
+      const timeStr = formatTimestamp(currentTimestamp);
+      const pauseTag = isPaused ? " PAUSED" : "";
+      statusLabel = `[REC ${historyIndex + 1}/${historyData.length} | ${timeStr}${pauseTag}]`;
+    }
 
+    fill(mode === "OFFLINE" ? color(255, 140, 60, 220) : color(255, 150));
+    text(statusLabel, 24, y);
+
+    const offset = mode === "HISTORY" ? 275 : 105;
     fill(...COLORS.normal, 180);
-    text(`NORMAL ${n}`, 105, y);
+    text(`NORMAL ${n}`, offset, y);
 
     fill(...COLORS.jamming, 220);
-    text(`JAMMING ${j}`, 195, y);
+    text(`JAMMING ${j}`, offset + 90, y);
 
     fill(...spoofCol, 240);
-    text(`SPOOFING ${s}`, 295, y);
+    text(`SPOOFING ${s}`, offset + 190, y);
 
-    fill(255, 65);
+    fill(255, 75);
     textAlign(RIGHT);
-    text("F: Fullscreen | G: Map | M: Live/Sim | C: Red/Green | X: Clear | R: Save JSON | H: Hide", width - 24, y);
+    text("Space: Pause | ←/→: Speed | F: Full | G: Map | M: Rec/Sim | C: Color | X: Clear | H: Hide", width - 24, y);
     textAlign(LEFT);
 
     if (mode === "OFFLINE" && lastError) {
@@ -581,7 +565,7 @@
   }
 
   // ==========================================================
-  // סימולציה ריאליסטית של נתיבי ישראל (מופעלת ידנית במקש M)
+  // סימולציה ריאליסטית של נתיבי ישראל (מופעלת במקש M)
   // ==========================================================
   let simPlanes = [];
   const HUB_TLV = { lat: 32.01, lon: 34.88 };
@@ -678,35 +662,49 @@
   }
 
   // ==========================================================
-  // מקשי שליטה
+  // מקשי שליטה — עובד בעברית ובאנגלית (לפי מיקום פיזי במקלדת)
   // ==========================================================
-  function keyPressed() {
-    if (key === 'f' || key === 'F') {
-      fullscreen(!fullscreen());
-    } else if (key === 'g' || key === 'G') {
-      showMap = !showMap;
-    } else if (key === 'c' || key === 'C') {
-      useGreenSpoof = !useGreenSpoof;
-    } else if (key === 'h' || key === 'H') {
-      showHUD = !showHUD;
-    } else if (key === 'x' || key === 'X') {
-      clearMemoryLayer();
-    } else if (key === 'm' || key === 'M') {
-      clearMemoryLayer();
-      aircraftMap.clear();
-      if (mode === "SIM") {
-        mode = "LIVE";
-        lastError = "";
-        fetchLiveData();
-      } else {
-        initSimulation();
-      }
-    } else if (key === 'r' || key === 'R') {
-      if (lastRawData) {
-        saveJSON(lastRawData, "backup.json");
-      }
+  window.addEventListener("keydown", (e) => {
+    if (e.metaKey || e.ctrlKey || e.altKey) return;
+
+    switch (e.code) {
+      case "Space":      // השהיה / המשך
+        e.preventDefault();
+        isPaused = !isPaused;
+        break;
+      case "ArrowRight": // האצת הניגון
+        stepIntervalMs = Math.max(120, stepIntervalMs - 120);
+        break;
+      case "ArrowLeft":  // האטת הניגון
+        stepIntervalMs = Math.min(2500, stepIntervalMs + 150);
+        break;
+      case "KeyF":       // מסך מלא
+        fullscreen(!fullscreen());
+        break;
+      case "KeyG":       // הצגה/הסתרה של המפה
+        showMap = !showMap;
+        break;
+      case "KeyC":       // החלפת צבע Spoofing (אדום / ירוק)
+        useGreenSpoof = !useGreenSpoof;
+        break;
+      case "KeyH":       // הצגה/הסתרה של שורת הסטטוס
+        showHUD = !showHUD;
+        break;
+      case "KeyX":       // ניקוי שכבת הזיכרון
+        clearMemoryLayer();
+        break;
+      case "KeyM":       // מעבר בין ההקלטה לסימולציה
+        clearMemoryLayer();
+        aircraftMap.clear();
+        isPaused = false;
+        if (mode === "SIM") {
+          loadHistoryData();
+        } else {
+          initSimulation();
+        }
+        break;
     }
-  }
+  });
 </script>
 </body>
 </html>
