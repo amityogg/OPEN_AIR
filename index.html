@@ -80,13 +80,13 @@
 
 <script>
   // ==========================================================
-  // פלטת צבעים והגדרות מרחב (מפה שחורה, מתאר אפור כהה, מים אפור כהה יותר)
+  // פלטת צבעים והגדרות מרחב (יבשה שחורה, מתאר אפור כהה, מים שני גוונים מעל שחור)
   // ==========================================================
   const COLORS = {
     bg:         [0, 0, 0],         // שחור מוחלט
     mapFill:    [0, 0, 0],         // יבשה בשחור
     mapLine:    [78, 80, 84],      // קווי מתאר אפור כהה
-    waterFill:  [18, 19, 21],      // מקורות מים באפור בגוון כהה יותר
+    waterFill:  [9, 9, 10],        // מקורות מים — שני גוונים מעל שחור
     normal:     [255, 255, 255],
     jamming:    [255, 255, 255],
     spoofGreen: [0, 255, 115]
@@ -510,7 +510,7 @@
   }
 
   // ==========================================================
-  // חורים שחורים מוקטנים + חלקיקים ספירליים מואצים + פולסים (אות)
+  // חורים שחורים מוקטנים + חלקיקים ספירליים מואצים + פולס התרחבות/התכווצות
   // ==========================================================
   function createBlackHoleParticles(scale) {
     const maxR = 19 * scale;
@@ -545,7 +545,7 @@
         scale: initScale,
         rotOffset: random(TWO_PI),
         pulsePhase: random(TWO_PI),
-        pulseSpeed: random(0.045, 0.085),
+        pulseSpeed: random(0.038, 0.068),
         particles: createBlackHoleParticles(initScale)
       };
       bhList.push(target);
@@ -594,43 +594,50 @@
 
     push();
 
+    // מעבר 1: הילה, זרועות ספירליות וחלקיקים — מתרחבים, מתכווצים ודוהים בפולס (ADD)
     blendMode(ADD);
     for (const bh of bhList) {
       const s = bh.scale;
       const rot = (isPaused ? 0 : frameCount * 0.025) + bh.rotOffset;
-      const coreR = 2.5 * s;
 
+      // גל פולס חלק: משלב התרחבות/התכווצות עדינה עם התחזקות ודהייה של האות
       const wave = 0.5 + 0.5 * sin(frameCount * bh.pulseSpeed + bh.pulsePhase);
-      const pulse = 0.18 + 0.82 * pow(wave, 1.6);
-      const breathe = 0.92 + 0.18 * pulse;
+      const pulse = 0.22 + 0.78 * pow(wave, 1.4);
+      const breathe = 0.74 + 0.52 * wave; // גדל וקטן בעדינות בין 0.74 ל-1.26
 
+      const coreR = 2.5 * s * breathe;
+
+      // הילת פוטונים צמודה ונושמת (Glow)
       noStroke();
       fill(255, 255, 255, 10 * pulse);
-      circle(bh.x, bh.y, coreR * 6.8 * breathe);
+      circle(bh.x, bh.y, coreR * 7.2);
       fill(255, 255, 255, 28 * pulse);
-      circle(bh.x, bh.y, coreR * 3.5 * breathe);
+      circle(bh.x, bh.y, coreR * 3.6);
 
+      // טבעת אופק אירועים בהירה וצמודה
       noFill();
-      stroke(255, 255, 255, 210 * pulse);
+      stroke(255, 255, 255, 215 * pulse);
       strokeWeight(1.0);
       circle(bh.x, bh.y, coreR * 2.25);
 
-      stroke(255, 255, 255, 110 * pulse);
+      // 3 זרועות ספירליות המסתובבות פנימה ומתרחבות/מתכווצות עם הפולס
+      stroke(255, 255, 255, 115 * pulse);
       strokeWeight(0.65);
       for (let arm = 0; arm < 3; arm++) {
         const startA = rot + (arm * TWO_PI) / 3;
         beginShape();
         for (let i = 0; i <= 9; i++) {
           const t = i / 9;
-          const r = lerp(coreR * 3.4, coreR * 1.05, t);
+          const r = lerp(coreR * 3.5, coreR * 1.05, t);
           const a = startA + t * 1.45;
           vertex(bh.x + cos(a) * r, bh.y + sin(a) * r);
         }
         endShape();
       }
 
+      // חלקיקים עדינים שנשאבים למרכז בתנועה ספירלית מואצת + פולס גודל ודהייה
       const maxPartR = 19 * s;
-      const minPartR = coreR * 1.1;
+      const minPartR = 2.7 * s;
       for (const part of bh.particles) {
         if (!isPaused) {
           const prox = constrain(1 - (part.r - minPartR) / (maxPartR - minPartR), 0, 1);
@@ -642,8 +649,9 @@
             part.ang = random(TWO_PI);
           }
         }
-        const px = bh.x + cos(part.ang) * part.r;
-        const py = bh.y + sin(part.ang) * part.r;
+        const scaledR = part.r * breathe;
+        const px = bh.x + cos(part.ang) * scaledR;
+        const py = bh.y + sin(part.ang) * scaledR;
 
         noStroke();
         fill(255, 255, 255, 32 * pulse);
@@ -653,11 +661,14 @@
       }
     }
 
+    // מעבר 2: הליבה השחורה החדה (מתרחבת ומתכווצת בעדינות עם המערבולת)
     blendMode(BLEND);
     noStroke();
     fill(COLORS.bg[0], COLORS.bg[1], COLORS.bg[2], 255);
     for (const bh of bhList) {
-      const coreR = 2.5 * bh.scale;
+      const wave = 0.5 + 0.5 * sin(frameCount * bh.pulseSpeed + bh.pulsePhase);
+      const breathe = 0.74 + 0.52 * wave;
+      const coreR = 2.5 * bh.scale * breathe;
       circle(bh.x, bh.y, coreR * 2.0);
     }
 
@@ -665,12 +676,12 @@
   }
 
   // ==========================================================
-  // ציור המפה: יבשה שחורה, קווי מתאר אפור כהה, מים אפור כהה יותר
+  // ציור המפה: יבשה שחורה, קווי מתאר אפור כהה, מים שני גוונים מעל שחור
   // ==========================================================
   function drawIsraelMap() {
     push();
 
-    // 1. הים התיכון (אפור כהה יותר מקווי המתאר)
+    // 1. הים התיכון
     fill(COLORS.waterFill[0], COLORS.waterFill[1], COLORS.waterFill[2], 255);
     noStroke();
     beginShape();
@@ -715,7 +726,7 @@
     }
     endShape(CLOSE);
 
-    // 5. כנרת וים המלח (אותו אפור כהה של מקורות המים + מתאר אפור כהה)
+    // 5. כנרת וים המלח
     fill(COLORS.waterFill[0], COLORS.waterFill[1], COLORS.waterFill[2], 255);
     stroke(COLORS.mapLine[0], COLORS.mapLine[1], COLORS.mapLine[2], 150);
     strokeWeight(0.75);
