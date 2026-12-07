@@ -510,7 +510,7 @@
   }
 
   // ==========================================================
-  // חורים שחורים מוקטנים + חלקיקים ספירליים מואצים + פולס התרחבות/התכווצות
+  // חורים שחורים דלוקים קבוע + לופ חלקיקים ספירלי + רעידות תזזיתיות (Jitter)
   // ==========================================================
   function createBlackHoleParticles(scale) {
     const maxR = 19 * scale;
@@ -531,7 +531,7 @@
       if (dist(bh.x, bh.y, x, y) < mergeRadius) {
         target = bh;
         bh.hits++;
-        bh.scale = min(1.05, bh.scale + 0.005);
+        bh.scale = min(1.05, bh.scale + 0.005); // גודל לפי כמות השיבושים
         break;
       }
     }
@@ -544,9 +544,10 @@
         hits: 1,
         scale: initScale,
         rotOffset: random(TWO_PI),
-        pulsePhase: random(TWO_PI),
-        pulseSpeed: random(0.038, 0.068),
-        particles: createBlackHoleParticles(initScale)
+        particles: createBlackHoleParticles(initScale),
+        _jx: 0,
+        _jy: 0,
+        _rj: 1
       };
       bhList.push(target);
     }
@@ -594,34 +595,46 @@
 
     push();
 
-    // מעבר 1: הילה, זרועות ספירליות וחלקיקים — מתרחבים, מתכווצים ודוהים בפולס (ADD)
+    // חישוב רעידות מהירות במרחקים משתנים (תזזיתיות) לכל מערבולת
+    for (const bh of bhList) {
+      if (isPaused) {
+        bh._jx = 0;
+        bh._jy = 0;
+        bh._rj = 1;
+      } else {
+        // רוב הזמן מיקרו-רעידות מהירות, וברגעים אקראיים קפיצה חדה יותר במרחק משתנה
+        const spike = random() < 0.16 ? random(1.8, 3.8) : random(0.3, 1.1);
+        const jAng = random(TWO_PI);
+        bh._jx = cos(jAng) * spike;
+        bh._jy = sin(jAng) * spike;
+        bh._rj = random() < 0.18 ? random(0.84, 1.24) : random(0.95, 1.06);
+      }
+    }
+
+    // מעבר 1: הילה, טבעת, זרועות ספירליות ולופ חלקיקים — דלוקים קבוע בלי דהייה (ADD)
     blendMode(ADD);
     for (const bh of bhList) {
       const s = bh.scale;
-      const rot = (isPaused ? 0 : frameCount * 0.025) + bh.rotOffset;
+      const cx = bh.x + bh._jx;
+      const cy = bh.y + bh._jy;
+      const rot = (isPaused ? 0 : frameCount * 0.028) + bh.rotOffset;
+      const coreR = 2.5 * s * bh._rj;
 
-      // גל פולס חלק: משלב התרחבות/התכווצות עדינה עם התחזקות ודהייה של האות
-      const wave = 0.5 + 0.5 * sin(frameCount * bh.pulseSpeed + bh.pulsePhase);
-      const pulse = 0.22 + 0.78 * pow(wave, 1.4);
-      const breathe = 0.74 + 0.52 * wave; // גדל וקטן בעדינות בין 0.74 ל-1.26
-
-      const coreR = 2.5 * s * breathe;
-
-      // הילת פוטונים צמודה ונושמת (Glow)
+      // הילת פוטונים קבועה וזוהרת (Glow)
       noStroke();
-      fill(255, 255, 255, 10 * pulse);
-      circle(bh.x, bh.y, coreR * 7.2);
-      fill(255, 255, 255, 28 * pulse);
-      circle(bh.x, bh.y, coreR * 3.6);
+      fill(255, 255, 255, 11);
+      circle(cx, cy, coreR * 7.0);
+      fill(255, 255, 255, 30);
+      circle(cx, cy, coreR * 3.5);
 
-      // טבעת אופק אירועים בהירה וצמודה
+      // טבעת אופק אירועים בהירה וקבועה
       noFill();
-      stroke(255, 255, 255, 215 * pulse);
+      stroke(255, 255, 255, 225);
       strokeWeight(1.0);
-      circle(bh.x, bh.y, coreR * 2.25);
+      circle(cx, cy, coreR * 2.25);
 
-      // 3 זרועות ספירליות המסתובבות פנימה ומתרחבות/מתכווצות עם הפולס
-      stroke(255, 255, 255, 115 * pulse);
+      // 3 זרועות ספירליות המסתובבות פנימה
+      stroke(255, 255, 255, 125);
       strokeWeight(0.65);
       for (let arm = 0; arm < 3; arm++) {
         const startA = rot + (arm * TWO_PI) / 3;
@@ -630,14 +643,14 @@
           const t = i / 9;
           const r = lerp(coreR * 3.5, coreR * 1.05, t);
           const a = startA + t * 1.45;
-          vertex(bh.x + cos(a) * r, bh.y + sin(a) * r);
+          vertex(cx + cos(a) * r, cy + sin(a) * r);
         }
         endShape();
       }
 
-      // חלקיקים עדינים שנשאבים למרכז בתנועה ספירלית מואצת + פולס גודל ודהייה
+      // חלקיקים עדינים שנשאבים פנימה בספירלה מואצת ונוצרים מחדש בלופ + Glow
       const maxPartR = 19 * s;
-      const minPartR = 2.7 * s;
+      const minPartR = 2.6 * s;
       for (const part of bh.particles) {
         if (!isPaused) {
           const prox = constrain(1 - (part.r - minPartR) / (maxPartR - minPartR), 0, 1);
@@ -649,27 +662,24 @@
             part.ang = random(TWO_PI);
           }
         }
-        const scaledR = part.r * breathe;
-        const px = bh.x + cos(part.ang) * scaledR;
-        const py = bh.y + sin(part.ang) * scaledR;
+        const px = cx + cos(part.ang) * part.r;
+        const py = cy + sin(part.ang) * part.r;
 
         noStroke();
-        fill(255, 255, 255, 32 * pulse);
+        fill(255, 255, 255, 34);
         circle(px, py, part.size * 3.0);
-        fill(255, 255, 255, 185 * pulse);
+        fill(255, 255, 255, 195);
         circle(px, py, part.size);
       }
     }
 
-    // מעבר 2: הליבה השחורה החדה (מתרחבת ומתכווצת בעדינות עם המערבולת)
+    // מעבר 2: הליבה השחורה החדה מעל הכל (BLEND)
     blendMode(BLEND);
     noStroke();
     fill(COLORS.bg[0], COLORS.bg[1], COLORS.bg[2], 255);
     for (const bh of bhList) {
-      const wave = 0.5 + 0.5 * sin(frameCount * bh.pulseSpeed + bh.pulsePhase);
-      const breathe = 0.74 + 0.52 * wave;
-      const coreR = 2.5 * bh.scale * breathe;
-      circle(bh.x, bh.y, coreR * 2.0);
+      const coreR = 2.5 * bh.scale * bh._rj;
+      circle(bh.x + bh._jx, bh.y + bh._jy, coreR * 2.0);
     }
 
     pop();
