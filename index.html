@@ -169,23 +169,17 @@
   ];
 
   // ==========================================================
-  // משתני מערכת, מטמון קבצים וניגון כרונולוגי לפי זמן
+  // שכבות עצמאיות לכל קובץ + שכבת סימולציה
   // ==========================================================
-  let memoryLayer;
+  let layers = {};              // אובייקט עצמאי לכל קובץ (קנבס, תור, שעון, סטטיסטיקה)
+  let simLayer;                 // שכבת זיכרון לסימולציה
   let aircraftMap = new Map();
-  let datasetCache = {};
-  let drawQueue = [];
-  let drawCursor = 0;
-  let loadGeneration = 0;
 
-  let currentSimTime = 0;
-  let speedIndex = 2; // ברירת מחדל: 1x
+  let speedIndex = 2;           // ברירת מחדל: 1x
   let isPaused = false;
-
-  let mode = "DATA"; // "DATA" | "SIM"
-  let activeDatasets = new Set(["traffic"]); // קבוצת השכבות הפעילות במקביל
-  let statusMessage = "";
-  let stats = { normal: 0, jam: 0, spoof: 0 };
+  let mode = "DATA";            // "DATA" | "SIM"
+  let activeDatasets = new Set(["traffic"]);
+  let lastToggledKey = "traffic";
 
   let useGreenSpoof = false;
   let showMap = true;
@@ -194,28 +188,45 @@
   function setup() {
     createCanvas(windowWidth, windowHeight);
     pixelDensity(1);
-    initMemoryLayer();
+    simLayer = createLayerGraphics();
+
+    for (const key of DATASET_ORDER) {
+      layers[key] = {
+        key,
+        gfx: createLayerGraphics(),
+        items: null,
+        loading: false,
+        error: "",
+        cursor: 0,
+        simTime: 0,
+        stats: { normal: 0, jam: 0, spoof: 0 }
+      };
+    }
+
     bindUI();
-    rebuildActiveLayers();
+    updateUIState();
+    ensureDatasetLoaded("traffic");
   }
 
-  function initMemoryLayer() {
-    memoryLayer = createGraphics(windowWidth, windowHeight);
-    memoryLayer.pixelDensity(1);
-    memoryLayer.clear();
+  function createLayerGraphics() {
+    const g = createGraphics(windowWidth, windowHeight);
+    g.pixelDensity(1);
+    g.clear();
+    return g;
   }
 
-  function clearMemoryLayer() {
-    if (!memoryLayer) return;
-    memoryLayer.blendMode(BLEND);
-    memoryLayer.clear();
+  function clearGfx(g) {
+    if (!g) return;
+    g.blendMode(BLEND);
+    g.clear();
   }
 
   function windowResized() {
     resizeCanvas(windowWidth, windowHeight);
-    initMemoryLayer();
-    if (mode === "DATA" && drawQueue.length > 0) {
-      resetPlayback();
+    simLayer = createLayerGraphics();
+    for (const key of DATASET_ORDER) {
+      layers[key].gfx = createLayerGraphics();
+      resetLayerPlayback(key);
     }
   }
 
@@ -234,22 +245,31 @@
     return `${pad(d.getDate())}/${pad(d.getMonth() + 1)} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
   }
 
-  function resetPlayback() {
-    clearMemoryLayer();
-    drawCursor = 0;
-    stats = { normal: 0, jam: 0, spoof: 0 };
-    currentSimTime = drawQueue.length ? drawQueue[0].ts : 0;
+  function resetLayerPlayback(key) {
+    const L = layers[key];
+    clearGfx(L.gfx);
+    L.cursor = 0;
+    L.stats = { normal: 0, jam: 0, spoof: 0 };
+    L.simTime = (L.items && L.items.length > 0) ? L.items[0].ts : 0;
+  }
+
+  function resetActiveLayersPlayback() {
+    for (const key of activeDatasets) {
+      resetLayerPlayback(key);
+    }
     isPaused = false;
   }
 
   // ==========================================================
-  // טעינה, פענוח ומיון כרונולוגי של קבצי ה-CSV
+  // טעינה עצמאית וחד-פעמית של כל קובץ CSV
   // ==========================================================
-  async function loadCSVDataset(key) {
-    if (datasetCache[key]) return datasetCache[key];
+  async function ensureDatasetLoaded(key) {
+    const L = layers[key];
+    if (L.items !== null || L.loading) return;
 
     const cfg = DATASETS[key];
-    statusMessage = `Loading ${cfg.label}...`;
+    L.loading = true;
+    L.error = "";
 
     try {
       const res = await fetch(cfg.file + "?t=" + Date.now());
@@ -258,8 +278,10 @@
       const lines = text.trim().split(/\r?\n/);
 
       if (lines.length < 2) {
-        datasetCache[key] = { items: [], empty: true };
-        return datasetCache[key];
+        L.items = [];
+        L.error = "empty file";
+        L.loading = false;
+        return;
       }
 
       const headers = lines[0].split(",").map(h => h.trim());
@@ -279,21 +301,27 @@
       let lastLat = null;
       let lastLon = null;
 
+      // דילול קל של נקודות Jamming בקבצים ענקיים כבר בזמן הטעינה למהירות שיא
+      const isHugeAnom = (cfg.type === "anomalies" && lines.length > 60000);
+
       for (let i = 1; i < lines.length; i++) {
         const line = lines[i];
         if (!line) continue;
         const cols = line.split(",");
-        const lat = parseFloat(cols[iLat]);
-        const lon = parseFloat(cols[iLon]);
-        if (isNaN(lat) || isNaN(lon)) continue;
-
-        const ts = iTs >= 0 ? Date.parse(cols[iTs].trim()) : 0;
 
         if (cfg.type === "anomalies") {
           const anom = (cols[iAnom] || "").trim();
-          const pLat = parseFloat(cols[iPrevLat]);
-          const pLon = parseFloat(cols[iPrevLon]);
-          if (anom === "Spoofing" || anom === "Both") {
+          const isSpoof = (anom === "Spoofing" || anom === "Both");
+          if (!isSpoof && isHugeAnom && (i % 4 !== 0)) continue;
+
+          const lat = parseFloat(cols[iLat]);
+          const lon = parseFloat(cols[iLon]);
+          if (isNaN(lat) || isNaN(lon)) continue;
+          const ts = iTs >= 0 ? Date.parse(cols[iTs].trim()) : 0;
+
+          if (isSpoof) {
+            const pLat = parseFloat(cols[iPrevLat]);
+            const pLon = parseFloat(cols[iPrevLon]);
             items.push({
               kind: "SPOOF",
               ts: isNaN(ts) ? 0 : ts,
@@ -303,16 +331,16 @@
               lon2: lon
             });
           } else {
-            items.push({
-              kind: "JAM",
-              ts: isNaN(ts) ? 0 : ts,
-              lat,
-              lon
-            });
+            items.push({ kind: "JAM", ts: isNaN(ts) ? 0 : ts, lat, lon });
           }
         } else {
+          const lat = parseFloat(cols[iLat]);
+          const lon = parseFloat(cols[iLon]);
+          if (isNaN(lat) || isNaN(lon)) continue;
+          const ts = iTs >= 0 ? Date.parse(cols[iTs].trim()) : 0;
           const track = cols[iTrack];
           const isSpoof = cols[iSpoof] && cols[iSpoof].trim() === "1";
+
           if (track === lastTrack && lastLat !== null) {
             items.push({
               kind: isSpoof ? "SPOOF" : "NORMAL",
@@ -330,151 +358,118 @@
       }
 
       items.sort((a, b) => a.ts - b.ts);
-      datasetCache[key] = { items, empty: items.length === 0 };
-      return datasetCache[key];
+      L.items = items;
+      L.cursor = 0;
+      L.simTime = items.length > 0 ? items[0].ts : 0;
     } catch (err) {
-      statusMessage = `Error (${cfg.label}): ${err.message}`;
-      return { items: [], error: err.message };
+      L.error = err.message;
+      L.items = [];
+    } finally {
+      L.loading = false;
     }
   }
 
-  // הדלקה / כיבוי של קובץ בודד במקביל לשאר הקבצים
+  // הדלקה / כיבוי של שכבה בלי לפגוע בשכבות האחרות
   function toggleDataset(key) {
     if (mode === "SIM") {
       mode = "DATA";
-      if (!activeDatasets.has(key)) activeDatasets.add(key);
+      activeDatasets.add(key);
     } else {
-      if (activeDatasets.has(key)) activeDatasets.delete(key);
-      else activeDatasets.add(key);
+      if (activeDatasets.has(key)) {
+        activeDatasets.delete(key);
+      } else {
+        activeDatasets.add(key);
+        lastToggledKey = key;
+        ensureDatasetLoaded(key);
+      }
     }
-    rebuildActiveLayers();
-  }
-
-  // טעינה ומיזוג של כל השכבות המסומנות כרגע
-  async function rebuildActiveLayers() {
-    const gen = ++loadGeneration;
-    mode = "DATA";
     updateUIState();
-    clearMemoryLayer();
-    aircraftMap.clear();
-    drawQueue = [];
-    drawCursor = 0;
-    currentSimTime = 0;
-    isPaused = false;
-    stats = { normal: 0, jam: 0, spoof: 0 };
-
-    if (activeDatasets.size === 0) {
-      statusMessage = "Select one or more layers";
-      return;
-    }
-
-    const keys = DATASET_ORDER.filter(k => activeDatasets.has(k));
-    statusMessage = keys.length > 1 ? `Loading ${keys.length} layers...` : `Loading ${DATASETS[keys[0]].label}...`;
-
-    const results = await Promise.all(keys.map(k => loadCSVDataset(k)));
-    if (gen !== loadGeneration) return; // מונע התנגשות בלחיצות מהירות
-
-    const merged = [];
-    for (const r of results) {
-      if (r && r.items) merged.push(...r.items);
-    }
-    merged.sort((a, b) => a.ts - b.ts);
-
-    drawQueue = merged;
-    if (drawQueue.length > 0) {
-      currentSimTime = drawQueue[0].ts;
-      statusMessage = "";
-    } else {
-      statusMessage = "No data in selected layer(s)";
-    }
   }
 
   // ==========================================================
-  // ניגון כרונולוגי לפי זמן (Time-based Playback)
+  // ניגון כרונולוגי מקביל לכל שכבה פעילה
   // ==========================================================
-  function processDrawQueueByTime() {
-    if (isPaused || drawCursor >= drawQueue.length) return;
+  function stepLayerByTime(L) {
+    if (isPaused || !L.items || L.cursor >= L.items.length) return;
 
     const stepMs = SPEED_LEVELS[speedIndex].minPerFrame * 60 * 1000;
-    currentSimTime += stepMs;
+    L.simTime += stepMs;
 
-    // אם יש פער גדול בלי נתונים (מעל 4 שעות), קופץ אוטומטית לנקודה הבאה
-    const nextTs = drawQueue[drawCursor].ts;
-    if (nextTs > currentSimTime + 4 * 60 * 60 * 1000) {
-      currentSimTime = nextTs;
+    // קפיצה אוטומטית על פערי זמן ריקים (מעל 4 שעות)
+    const nextTs = L.items[L.cursor].ts;
+    if (nextTs > L.simTime + 4 * 60 * 60 * 1000) {
+      L.simTime = nextTs;
     }
 
-    const maxPerFrame = 4500;
-    let drawnThisFrame = 0;
+    const maxPerFrame = 1800;
+    let drawn = 0;
 
-    while (drawCursor < drawQueue.length && drawnThisFrame < maxPerFrame) {
-      const item = drawQueue[drawCursor];
-      if (item.ts > currentSimTime) break;
+    while (L.cursor < L.items.length && drawn < maxPerFrame) {
+      const item = L.items[L.cursor];
+      if (item.ts > L.simTime) break;
 
       if (item.kind === "NORMAL") {
-        stats.normal++;
+        L.stats.normal++;
         const p1 = geoToScreen(item.lat1, item.lon1);
         const p2 = geoToScreen(item.lat2, item.lon2);
         if (dist(p1.x, p1.y, p2.x, p2.y) < 180) {
-          etchNormalLine(p1.x, p1.y, p2.x, p2.y);
+          etchNormalLine(L.gfx, p1.x, p1.y, p2.x, p2.y);
         }
       } else if (item.kind === "JAM") {
-        stats.jam++;
-        if (!(drawQueue.length > 50000 && drawCursor % 4 !== 0)) {
-          const p = geoToScreen(item.lat, item.lon);
-          etchJammingPoint(p.x, p.y);
-        }
+        L.stats.jam++;
+        const p = geoToScreen(item.lat, item.lon);
+        etchJammingPoint(L.gfx, p.x, p.y);
       } else if (item.kind === "SPOOF") {
-        stats.spoof++;
+        L.stats.spoof++;
         const p1 = geoToScreen(item.lat1, item.lon1);
         const p2 = geoToScreen(item.lat2, item.lon2);
-        etchSpoofFracture(p1.x, p1.y, p2.x, p2.y);
+        etchSpoofFracture(L.gfx, p1.x, p1.y, p2.x, p2.y);
       }
 
-      drawCursor++;
-      drawnThisFrame++;
+      L.cursor++;
+      drawn++;
     }
 
-    if (drawCursor > 0) {
-      currentSimTime = Math.max(currentSimTime, drawQueue[drawCursor - 1].ts);
+    if (L.cursor > 0) {
+      L.simTime = Math.max(L.simTime, L.items[L.cursor - 1].ts);
     }
   }
 
-  function etchNormalLine(x1, y1, x2, y2) {
-    const [r, g, b] = COLORS.normal;
-    memoryLayer.blendMode(ADD);
-    memoryLayer.stroke(r, g, b, 9);
-    memoryLayer.strokeWeight(2.2);
-    memoryLayer.line(x1, y1, x2, y2);
+  function etchNormalLine(g, x1, y1, x2, y2) {
+    const [r, gCol, b] = COLORS.normal;
+    g.blendMode(ADD);
+    g.stroke(r, gCol, b, 9);
+    g.strokeWeight(2.2);
+    g.line(x1, y1, x2, y2);
 
-    memoryLayer.stroke(r, g, b, 30);
-    memoryLayer.strokeWeight(0.6);
-    memoryLayer.line(x1, y1, x2, y2);
+    g.stroke(r, gCol, b, 30);
+    g.strokeWeight(0.6);
+    g.line(x1, y1, x2, y2);
   }
 
-  function etchJammingPoint(x, y) {
-    const [r, g, b] = COLORS.jamming;
-    memoryLayer.blendMode(ADD);
-    memoryLayer.noStroke();
-    memoryLayer.fill(r, g, b, 3);
-    memoryLayer.circle(x + random(-6, 6), y + random(-6, 6), random(10, 24));
-    memoryLayer.fill(r, g, b, 12);
-    memoryLayer.circle(x + random(-10, 10), y + random(-10, 10), random(0.8, 1.6));
+  function etchJammingPoint(g, x, y) {
+    const [r, gCol, b] = COLORS.jamming;
+    g.blendMode(ADD);
+    g.noStroke();
+    g.fill(r, gCol, b, 3);
+    g.circle(x + random(-6, 6), y + random(-6, 6), random(10, 24));
+    g.fill(r, gCol, b, 12);
+    g.circle(x + random(-10, 10), y + random(-10, 10), random(0.8, 1.6));
   }
 
-  function etchSpoofFracture(x1, y1, x2, y2) {
-    const [r, g, b] = useGreenSpoof ? COLORS.spoofGreen : COLORS.spoofRed;
-    memoryLayer.blendMode(ADD);
+  function etchSpoofFracture(g, x1, y1, x2, y2) {
+    const [r, gCol, b] = useGreenSpoof ? COLORS.spoofGreen : COLORS.spoofRed;
+    g.blendMode(ADD);
 
-    memoryLayer.stroke(r, g, b, 95);
-    memoryLayer.strokeWeight(0.85);
-    memoryLayer.line(x1, y1, x2, y2);
+    g.stroke(r, gCol, b, 95);
+    g.strokeWeight(0.85);
+    g.line(x1, y1, x2, y2);
 
-    memoryLayer.stroke(r, g, b, 130);
-    memoryLayer.strokeWeight(0.8);
+    g.stroke(r, gCol, b, 130);
+    g.strokeWeight(0.8);
     const s = 5;
-    memoryLayer.line(x2 - s, y2, x2 + s, y2);
-    memoryLayer.line(x2, y2 - s, x2, y2 + s);
+    g.line(x2 - s, y2, x2 + s, y2);
+    g.line(x2, y2 - s, x2, y2 + s);
   }
 
   // ==========================================================
@@ -545,17 +540,41 @@
     if (showMap) drawIsraelMap();
 
     if (mode === "DATA") {
-      processDrawQueueByTime();
-      image(memoryLayer, 0, 0);
-      if (showHUD) drawSubtleHUD(stats.normal, stats.jam, stats.spoof);
+      let totalN = 0, totalJ = 0, totalS = 0;
+      let totalItems = 0, totalCursor = 0;
+      let loadingNames = [];
+
+      blendMode(ADD);
+      for (const key of DATASET_ORDER) {
+        if (!activeDatasets.has(key)) continue;
+        const L = layers[key];
+        if (L.loading) {
+          loadingNames.push(DATASETS[key].label);
+          continue;
+        }
+        stepLayerByTime(L);
+        image(L.gfx, 0, 0);
+        totalN += L.stats.normal;
+        totalJ += L.stats.jam;
+        totalS += L.stats.spoof;
+        if (L.items) {
+          totalItems += L.items.length;
+          totalCursor += L.cursor;
+        }
+      }
+      blendMode(BLEND);
+
+      if (showHUD) {
+        drawSubtleHUD(totalN, totalJ, totalS, totalCursor, totalItems, loadingNames);
+      }
     } else {
       if (!isPaused) updateSimulationContinuous();
-      image(memoryLayer, 0, 0);
+      image(simLayer, 0, 0);
       renderSimAircraft();
     }
   }
 
-  function drawSubtleHUD(n, j, s) {
+  function drawSubtleHUD(n, j, s, cur = 0, tot = 0, loadingNames = []) {
     const spoofCol = useGreenSpoof ? COLORS.spoofGreen : COLORS.spoofRed;
     textFont("monospace");
     textSize(11);
@@ -563,14 +582,16 @@
 
     const y = height - 20;
 
-    // צד שמאל: שמות השכבות הפעילות + תאריך בחודש ושעה ביום (TS)
+    // צד שמאל: שמות השכבות הפעילות + התאריך והשעה (TS) של השכבה האחרונה שהודלקה
     let tag = "[SIM]";
     if (mode === "DATA") {
-      const activeNames = DATASET_ORDER
-        .filter(k => activeDatasets.has(k))
-        .map(k => DATASETS[k].short);
-      const nameStr = activeNames.length ? activeNames.join(" + ") : "NONE";
-      const tsStr = formatTimestamp(currentSimTime);
+      const activeList = DATASET_ORDER.filter(k => activeDatasets.has(k));
+      const nameStr = activeList.length
+        ? activeList.map(k => DATASETS[k].short).join(" + ")
+        : "NONE";
+
+      const refKey = activeDatasets.has(lastToggledKey) ? lastToggledKey : activeList[0];
+      const tsStr = refKey ? formatTimestamp(layers[refKey].simTime) : "--/-- --:--";
       const pauseTag = isPaused ? " | PAUSED" : "";
       tag = `[${nameStr} | ${tsStr}${pauseTag}]`;
     }
@@ -590,13 +611,13 @@
 
     // צד ימין: הינט לשינוי מהירות עם החיצים + סטטוס טעינה
     textAlign(RIGHT);
-    if (statusMessage) {
+    if (loadingNames.length > 0) {
       fill(255, 140, 60, 220);
-      text(statusMessage, width - 24, y);
+      text(`Loading ${loadingNames.join(", ")}...`, width - 24, y);
     } else {
       const spd = SPEED_LEVELS[speedIndex].label;
-      const pct = (mode === "DATA" && drawQueue.length > 0)
-        ? ` | ${Math.floor((drawCursor / drawQueue.length) * 100)}%`
+      const pct = (mode === "DATA" && tot > 0)
+        ? ` | ${Math.floor((cur / tot) * 100)}%`
         : "";
       fill(255, 105);
       text(`Space: Pause/Replay | ←/→: Speed (${spd})${pct}`, width - 24, y);
@@ -623,9 +644,8 @@
 
   function initSimulation() {
     mode = "SIM";
-    statusMessage = "";
     isPaused = false;
-    clearMemoryLayer();
+    clearGfx(simLayer);
     aircraftMap.clear();
     simPlanes = [];
     for (let i = 0; i < 36; i++) simPlanes.push(createSimPlane("SIM" + i));
@@ -706,14 +726,14 @@
 
       if (ac.state === "NORMAL") {
         n++;
-        if (!isPaused && moved > 0.15 && moved < 80) etchNormalLine(ac.prevVx, ac.prevVy, ac.vx, ac.vy);
+        if (!isPaused && moved > 0.15 && moved < 80) etchNormalLine(simLayer, ac.prevVx, ac.prevVy, ac.vx, ac.vy);
         noStroke(); fill(...COLORS.normal, 220); circle(ac.vx, ac.vy, 2.5);
       } else if (ac.state === "JAM") {
         j++;
-        if (!isPaused && frameCount % 2 === 0) etchJammingPoint(ac.vx, ac.vy);
+        if (!isPaused && frameCount % 2 === 0) etchJammingPoint(simLayer, ac.vx, ac.vy);
       } else {
         s++;
-        if (!isPaused && moved > 0.2 && moved < 80) etchSpoofFracture(ac.prevVx, ac.prevVy, ac.vx, ac.vy);
+        if (!isPaused && moved > 0.2 && moved < 80) etchSpoofFracture(simLayer, ac.prevVx, ac.prevVy, ac.vx, ac.vy);
       }
     }
     if (showHUD) drawSubtleHUD(n, j, s);
@@ -731,8 +751,8 @@
     document.getElementById("btn-map").addEventListener("click", toggleMap);
     document.getElementById("btn-color").addEventListener("click", toggleColor);
     document.getElementById("btn-clear").addEventListener("click", () => {
-      if (mode === "DATA") resetPlayback();
-      else clearMemoryLayer();
+      if (mode === "DATA") resetActiveLayersPlayback();
+      else clearGfx(simLayer);
     });
     document.getElementById("btn-full").addEventListener("click", () => fullscreen(!fullscreen()));
     document.getElementById("btn-hud").addEventListener("click", toggleHUD);
@@ -750,14 +770,19 @@
   }
 
   function toggleMode() {
-    if (mode === "SIM") rebuildActiveLayers();
-    else initSimulation();
+    if (mode === "SIM") {
+      mode = "DATA";
+      updateUIState();
+      for (const key of activeDatasets) ensureDatasetLoaded(key);
+    } else {
+      initSimulation();
+    }
   }
   function toggleMap() { showMap = !showMap; updateUIState(); }
   function toggleColor() {
     useGreenSpoof = !useGreenSpoof;
     updateUIState();
-    if (mode === "DATA") resetPlayback();
+    if (mode === "DATA") resetActiveLayersPlayback();
   }
   function toggleHUD() {
     showHUD = !showHUD;
@@ -771,8 +796,10 @@
     switch (e.code) {
       case "Space":
         e.preventDefault();
-        if (mode === "DATA" && drawCursor >= drawQueue.length && drawQueue.length > 0) {
-          resetPlayback();
+        if (mode === "DATA") {
+          const allDone = [...activeDatasets].every(k => layers[k].items && layers[k].cursor >= layers[k].items.length);
+          if (allDone && activeDatasets.size > 0) resetActiveLayersPlayback();
+          else isPaused = !isPaused;
         } else {
           isPaused = !isPaused;
         }
@@ -792,8 +819,8 @@
       case "KeyC":   toggleColor(); break;
       case "KeyH":   toggleHUD(); break;
       case "KeyX":
-        if (mode === "DATA") resetPlayback();
-        else clearMemoryLayer();
+        if (mode === "DATA") resetActiveLayersPlayback();
+        else clearGfx(simLayer);
         break;
       case "KeyM":   toggleMode(); break;
     }
