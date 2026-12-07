@@ -80,13 +80,13 @@
 
 <script>
   // ==========================================================
-  // פלטת צבעים והגדרות מרחב (יבשה שחורה, מתאר אפור כהה, מים שני גוונים מעל שחור)
+  // פלטת צבעים והגדרות מרחב
   // ==========================================================
   const COLORS = {
     bg:         [0, 0, 0],         // שחור מוחלט
     mapFill:    [0, 0, 0],         // יבשה בשחור
     mapLine:    [78, 80, 84],      // קווי מתאר אפור כהה
-    waterFill:  [9, 9, 10],        // מקורות מים — שני גוונים מעל שחור
+    waterFill:  [4, 4, 5],         // מקורות מים — קרוב מאוד לשחור
     normal:     [255, 255, 255],
     jamming:    [255, 255, 255],
     spoofGreen: [0, 255, 115]
@@ -510,7 +510,7 @@
   }
 
   // ==========================================================
-  // חורים שחורים דלוקים קבוע + לופ חלקיקים ספירלי + רעידות תזזיתיות (Jitter)
+  // חורים שחורים דלוקים קבוע + לופ חלקיקים איטי יותר + רעידות עדינות
   // ==========================================================
   function createBlackHoleParticles(scale) {
     const maxR = 19 * scale;
@@ -518,7 +518,7 @@
     return Array.from({ length: 12 }, () => ({
       r: random(minR, maxR),
       ang: random(TWO_PI),
-      speed: random(0.025, 0.055),
+      speed: random(0.009, 0.022), // מהירות איטית ועדינה יותר
       size: random(0.7, 1.5)
     }));
   }
@@ -595,19 +595,18 @@
 
     push();
 
-    // חישוב רעידות מהירות במרחקים משתנים (תזזיתיות) לכל מערבולת
+    // רעידות מוחלשות ועדינות במרחקים משתנים
     for (const bh of bhList) {
       if (isPaused) {
         bh._jx = 0;
         bh._jy = 0;
         bh._rj = 1;
       } else {
-        // רוב הזמן מיקרו-רעידות מהירות, וברגעים אקראיים קפיצה חדה יותר במרחק משתנה
-        const spike = random() < 0.16 ? random(1.8, 3.8) : random(0.3, 1.1);
+        const spike = random() < 0.12 ? random(0.7, 1.5) : random(0.1, 0.45);
         const jAng = random(TWO_PI);
         bh._jx = cos(jAng) * spike;
         bh._jy = sin(jAng) * spike;
-        bh._rj = random() < 0.18 ? random(0.84, 1.24) : random(0.95, 1.06);
+        bh._rj = random() < 0.14 ? random(0.93, 1.09) : random(0.98, 1.02);
       }
     }
 
@@ -617,7 +616,7 @@
       const s = bh.scale;
       const cx = bh.x + bh._jx;
       const cy = bh.y + bh._jy;
-      const rot = (isPaused ? 0 : frameCount * 0.028) + bh.rotOffset;
+      const rot = (isPaused ? 0 : frameCount * 0.011) + bh.rotOffset; // סיבוב איטי יותר
       const coreR = 2.5 * s * bh._rj;
 
       // הילת פוטונים קבועה וזוהרת (Glow)
@@ -648,14 +647,14 @@
         endShape();
       }
 
-      // חלקיקים עדינים שנשאבים פנימה בספירלה מואצת ונוצרים מחדש בלופ + Glow
+      // חלקיקים עדינים שנשאבים פנימה בספירלה איטית ומואצת + Glow
       const maxPartR = 19 * s;
       const minPartR = 2.6 * s;
       for (const part of bh.particles) {
         if (!isPaused) {
           const prox = constrain(1 - (part.r - minPartR) / (maxPartR - minPartR), 0, 1);
-          const accel = 0.7 + prox * 2.4;
-          part.r -= part.speed * 4.2 * accel;
+          const accel = 0.65 + prox * 2.1;
+          part.r -= part.speed * 2.6 * accel;
           part.ang += part.speed * accel;
           if (part.r <= minPartR) {
             part.r = random(maxPartR * 0.65, maxPartR);
@@ -686,7 +685,7 @@
   }
 
   // ==========================================================
-  // ציור המפה: יבשה שחורה, קווי מתאר אפור כהה, מים שני גוונים מעל שחור
+  // ציור המפה: יבשה שחורה, קווי מתאר שקופים יותר ב-40%, מים קרובים לשחור
   // ==========================================================
   function drawIsraelMap() {
     push();
@@ -701,9 +700,9 @@
     }
     endShape(CLOSE);
 
-    // 2. קפריסין (יבשה שחורה מעל הים התיכון + מתאר אפור כהה)
+    // 2. קפריסין (יבשה שחורה מעל הים התיכון + מתאר שקוף יותר)
     fill(COLORS.mapFill[0], COLORS.mapFill[1], COLORS.mapFill[2], 255);
-    stroke(COLORS.mapLine[0], COLORS.mapLine[1], COLORS.mapLine[2], 145);
+    stroke(COLORS.mapLine[0], COLORS.mapLine[1], COLORS.mapLine[2], 87);
     strokeWeight(0.75);
     beginShape();
     for (const [lat, lon] of CYPRUS_OUTLINE) {
@@ -712,9 +711,9 @@
     }
     endShape(CLOSE);
 
-    // 3. קווי מתאר דקיקים של המדינות והחופים מסביב (אפור כהה)
+    // 3. קווי מתאר דקיקים של המדינות והחופים מסביב
     noFill();
-    stroke(COLORS.mapLine[0], COLORS.mapLine[1], COLORS.mapLine[2], 130);
+    stroke(COLORS.mapLine[0], COLORS.mapLine[1], COLORS.mapLine[2], 78);
     strokeWeight(0.75);
     for (const poly of REGIONAL_LINES) {
       beginShape();
@@ -725,9 +724,9 @@
       endShape();
     }
 
-    // 4. ישראל (יבשה שחורה + מתאר אפור כהה)
+    // 4. ישראל (יבשה שחורה + מתאר שקוף יותר)
     fill(COLORS.mapFill[0], COLORS.mapFill[1], COLORS.mapFill[2], 255);
-    stroke(COLORS.mapLine[0], COLORS.mapLine[1], COLORS.mapLine[2], 185);
+    stroke(COLORS.mapLine[0], COLORS.mapLine[1], COLORS.mapLine[2], 111);
     strokeWeight(0.95);
     beginShape();
     for (const [lat, lon] of ISRAEL_OUTLINE) {
@@ -738,7 +737,7 @@
 
     // 5. כנרת וים המלח
     fill(COLORS.waterFill[0], COLORS.waterFill[1], COLORS.waterFill[2], 255);
-    stroke(COLORS.mapLine[0], COLORS.mapLine[1], COLORS.mapLine[2], 150);
+    stroke(COLORS.mapLine[0], COLORS.mapLine[1], COLORS.mapLine[2], 90);
     strokeWeight(0.75);
     for (const water of [KINNERET, DEAD_SEA]) {
       beginShape();
@@ -749,15 +748,15 @@
       endShape(CLOSE);
     }
 
-    // 6. נקודות ציון (אפור כהה)
+    // 6. נקודות ציון
     textFont("monospace");
     textSize(9);
     for (const lm of LANDMARKS) {
       const p = geoToScreen(lm.lat, lm.lon);
       noStroke();
-      fill(COLORS.mapLine[0], COLORS.mapLine[1], COLORS.mapLine[2], 180);
+      fill(COLORS.mapLine[0], COLORS.mapLine[1], COLORS.mapLine[2], 108);
       circle(p.x, p.y, 2.2);
-      fill(COLORS.mapLine[0], COLORS.mapLine[1], COLORS.mapLine[2], 145);
+      fill(COLORS.mapLine[0], COLORS.mapLine[1], COLORS.mapLine[2], 87);
       if (lm.align === "right") {
         textAlign(RIGHT, CENTER);
         text(lm.name, p.x - 7, p.y);
