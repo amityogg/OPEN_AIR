@@ -86,16 +86,15 @@
     bg:         [3, 4, 6],
     mapLine:    [140, 165, 195],
     mapFill:    [16, 22, 32],
-    normal:     [255, 255, 255],   // לבן זוהר (Flight Patterns)
-    jamming:    [255, 255, 255],   // לבן חורים שחורים (Jamming)
-    spoofGreen: [0, 255, 115]      // ירוק זרחני (קבוע לספופינג)
+    normal:     [255, 255, 255],
+    jamming:    [255, 255, 255],
+    spoofGreen: [0, 255, 115]
   };
 
   const MAP_CENTER = { lat: 31.70, lon: 34.85 };
   const LAT_SPAN = 4.9;
   const LON_COS = Math.cos(MAP_CENTER.lat * Math.PI / 180);
 
-  // מיפוי הקבצים
   const DATASETS = {
     march:   { label: "March26",       short: "MARCH26", file: "israel_anomalies_2026_MARCH.csv", type: "anomalies" },
     nov:     { label: "Nov26",         short: "NOV26",   file: "israel_anomalies_2026_NOV.csv",   type: "anomalies" },
@@ -104,7 +103,6 @@
   };
   const DATASET_ORDER = ["march", "nov", "traffic", "spoof"];
 
-  // דרגות מהירות לניגון לפי זמן (דקות דאטה לכל פריים)
   const SPEED_LEVELS = [
     { label: "0.25x", minPerFrame: 0.5 },
     { label: "0.5x",  minPerFrame: 1.5 },
@@ -152,7 +150,6 @@
     [31.30, 35.39], [31.55, 35.42], [31.73, 35.46]
   ];
 
-  // קפריסין
   const CYPRUS_OUTLINE = [
     [35.17, 32.30], [35.05, 32.42], [35.18, 32.90], [35.33, 33.15],
     [35.35, 33.68], [35.69, 34.58], [35.40, 34.10], [35.22, 33.91],
@@ -161,42 +158,34 @@
     [35.17, 32.30]
   ];
 
-  // קווי מתאר של המדינות והחופים מסביב (לבנון, סוריה, ירדן, מצרים/סיני, סעודיה)
   const REGIONAL_LINES = [
-    // קו חוף לבנון וסוריה צפונה
     [
       [33.09, 35.10], [33.27, 35.19], [33.56, 35.37], [33.89, 35.48],
       [33.90, 35.55], [34.12, 35.64], [34.44, 35.82], [34.64, 35.98],
       [34.90, 35.88], [35.20, 35.92], [35.53, 35.77], [35.92, 35.98]
     ],
-    // גבול לבנון - סוריה
     [
       [33.33, 35.78], [33.55, 35.98], [33.80, 36.15], [34.05, 36.45],
       [34.25, 36.60], [34.45, 36.50], [34.64, 36.32], [34.64, 35.98]
     ],
-    // גבול ירדן - סוריה ועיראק/סעודיה (הגבולות הזוויתיים במזרח)
     [
       [32.70, 35.60], [32.72, 35.85], [32.55, 36.10], [32.32, 36.60],
       [32.65, 37.50], [33.35, 38.79], [32.00, 39.20], [31.50, 38.00],
       [30.50, 37.90], [29.85, 36.75], [29.35, 36.05], [29.36, 34.96]
     ],
-    // חוף מפרץ אילת - צד ירדן וסעודיה דרומה
     [
       [29.55, 34.98], [29.36, 34.96], [28.95, 34.85], [28.45, 34.72], [28.00, 34.62]
     ],
-    // חוף צפון סיני, הדלתא ומצרים מערבה
     [
       [31.22, 34.27], [31.13, 33.80], [31.05, 33.20], [31.18, 32.95],
       [31.26, 32.30], [31.52, 31.82], [31.58, 31.08], [31.32, 30.06],
       [31.20, 29.90], [30.85, 29.00]
     ],
-    // תעלת סואץ וחוף מפרץ סואץ (סיני מערב + מצרים)
     [
       [31.26, 32.30], [30.60, 32.32], [29.96, 32.55], [29.10, 32.68],
       [28.25, 33.62], [27.73, 34.25], [28.05, 34.44], [28.50, 34.52],
       [29.00, 34.67], [29.49, 34.90]
     ],
-    // הגדה המערבית של מפרץ סואץ (מצרים היבשתית)
     [
       [29.96, 32.55], [29.50, 32.35], [28.90, 32.60], [28.10, 33.25], [27.25, 33.82]
     ]
@@ -217,19 +206,17 @@
   // ==========================================================
   let layers = {};
   let simLayer;
+  let simBlackHoles = [];
   let aircraftMap = new Map();
 
-  let speedIndex = 2;           // ברירת מחדל: 1x
+  let speedIndex = 2;
   let isPaused = false;
-  let mode = "DATA";            // "DATA" | "SIM"
+  let mode = "DATA";
   let activeDatasets = new Set(["traffic"]);
   let lastToggledKey = "traffic";
 
   let showMap = true;
   let showHUD = true;
-
-  // מוקדי "חורים שחורים" (Jamming) ממוזגים — ללא זנבות
-  let visualJamPoints = [];
 
   function setup() {
     createCanvas(windowWidth, windowHeight);
@@ -240,6 +227,7 @@
       layers[key] = {
         key,
         gfx: createLayerGraphics(),
+        blackHoles: [],
         items: null,
         loading: false,
         error: "",
@@ -270,6 +258,7 @@
   function windowResized() {
     resizeCanvas(windowWidth, windowHeight);
     simLayer = createLayerGraphics();
+    simBlackHoles = [];
     for (const key of DATASET_ORDER) {
       layers[key].gfx = createLayerGraphics();
       resetLayerPlayback(key);
@@ -294,10 +283,10 @@
   function resetLayerPlayback(key) {
     const L = layers[key];
     clearGfx(L.gfx);
+    L.blackHoles = [];
     L.cursor = 0;
     L.stats = { normal: 0, jam: 0, spoof: 0 };
     L.simTime = (L.items && L.items.length > 0) ? L.items[0].ts : 0;
-    visualJamPoints = [];
   }
 
   function resetActiveLayersPlayback() {
@@ -462,7 +451,7 @@
       } else if (item.kind === "JAM") {
         L.stats.jam++;
         const p = geoToScreen(item.lat, item.lon);
-        addVisualJamPoint(p.x, p.y);
+        registerBlackHoleHit(L.gfx, L.blackHoles, p.x, p.y);
       } else if (item.kind === "SPOOF") {
         L.stats.spoof++;
         const p1 = geoToScreen(item.lat1, item.lon1);
@@ -507,110 +496,124 @@
   }
 
   // ==========================================================
-  // אפקט "חורים שחורים" נקיים ללא זנבות (עם Glow מתוקן)
+  // חורים שחורים קטנים + חריטת עקבות ספירליים קבועים (כמו Spoofing)
   // ==========================================================
-  function addVisualJamPoint(x, y) {
-    const mergeRadius = 68; // איחוד מוקדים סמוכים למערבולת אחת נקייה בלי שובל
-    for (let p of visualJamPoints) {
-      if (dist(p.x, p.y, x, y) < mergeRadius) {
-        p.life = 220;
-        p.intensity = min(p.intensity + 0.06, 1.8);
-        // תזוזה עדינה מאוד למרכז הכובד של השיבוש
-        p.x = lerp(p.x, x, 0.03);
-        p.y = lerp(p.y, y, 0.03);
-        return;
+  function registerBlackHoleHit(g, bhList, x, y) {
+    const mergeRadius = 46;
+    let target = null;
+
+    for (let bh of bhList) {
+      if (dist(bh.x, bh.y, x, y) < mergeRadius) {
+        target = bh;
+        bh.hits++;
+        bh.scale = min(1.35, bh.scale + 0.008);
+        break;
       }
     }
 
-    // מגבלה למספר מוקדים במקביל כדי לשמור על מראה נקי כמו ברפרנס
-    if (visualJamPoints.length >= 22) return;
+    if (!target && bhList.length < 28) {
+      target = {
+        x,
+        y,
+        hits: 1,
+        scale: 0.72,
+        rotOffset: random(TWO_PI)
+      };
+      bhList.push(target);
+    }
 
-    visualJamPoints.push({
-      x,
-      y,
-      life: 220,
-      intensity: 0.75,
-      rotOffset: random(TWO_PI),
-      particles: Array.from({ length: 14 }, () => ({
-        r: random(10, 42),
-        ang: random(TWO_PI),
-        speed: random(0.018, 0.045),
-        size: random(0.8, 1.8)
-      }))
-    });
+    // חריטת עקבות ספירליים קבועים על שכבת הזיכרון מסביב לחור השחור
+    if (target) {
+      // דילול קל בחריטה כדי שהעקבות יישארו עדינים וזוהרים ולא כתם לבן אטום
+      if (target.hits <= 12 || target.hits % 6 === 0) {
+        etchBlackHoleSpiralTrace(g, target.x, target.y, target.scale);
+      }
+    }
   }
 
-  function drawBlackHoleAnomalies() {
-    visualJamPoints = visualJamPoints.filter(p => p.life > 0);
-    if (visualJamPoints.length === 0) return;
+  // חורט זרוע ספירלית דקה שנשאבת פנימה + אבק כוכבים עדין סביב החור
+  function etchBlackHoleSpiralTrace(g, cx, cy, scale) {
+    g.push();
+    g.blendMode(ADD);
+    g.noFill();
+
+    const baseAng = random(TWO_PI);
+    const maxR = random(13, 25) * scale;
+    const minR = 3.2 * scale;
+    const swirlTurns = random(1.1, 1.8);
+
+    // קו ספירלי דק ועדין שנשאב לאופק האירועים
+    g.stroke(255, 255, 255, 22);
+    g.strokeWeight(0.65);
+    g.beginShape();
+    const steps = 14;
+    for (let i = 0; i <= steps; i++) {
+      const t = i / steps;
+      const r = lerp(maxR, minR, t);
+      const a = baseAng + t * swirlTurns;
+      g.vertex(cx + cos(a) * r, cy + sin(a) * r);
+    }
+    g.endShape();
+
+    // נקודת אבק עדינה סביב המערבולת
+    const dustAng = random(TWO_PI);
+    const dustR = random(7, 22) * scale;
+    g.noStroke();
+    g.fill(255, 255, 255, 30);
+    g.circle(cx + cos(dustAng) * dustR, cy + sin(dustAng) * dustR, random(0.7, 1.3));
+
+    g.pop();
+  }
+
+  // מצייר את סמל החור השחור הקטן והדינמי מעל העקבות החרוטים
+  function drawBlackHoleCores(bhList) {
+    if (!bhList || bhList.length === 0) return;
 
     push();
 
-    // מעבר 1: כל ההילות, הטבעות והחלקיקים במצב ADD (שומר על ה-Glow)
+    // מעבר 1: טבעת אור צמודה וזרועות ספירליות קטנות (ADD — שומר על Glow)
     blendMode(ADD);
-    for (let p of visualJamPoints) {
-      if (!isPaused) {
-        p.life -= 1.0;
-        p.intensity = max(0.7, p.intensity * 0.996);
-      }
-      const alphaRatio = min(p.life / 55, 1.0);
-      const scale = p.intensity;
-      const rot = (frameCount * 0.014) + p.rotOffset;
+    for (const bh of bhList) {
+      const s = bh.scale;
+      const rot = (isPaused ? 0 : frameCount * 0.022) + bh.rotOffset;
+      const coreR = 3.4 * s;
 
-      // הילה זוהרת רב-שכבתית (Glow)
+      // הילת פוטונים צמודה ורכה
       noStroke();
-      fill(255, 255, 255, 5 * alphaRatio);
-      circle(p.x, p.y, 58 * scale);
-      fill(255, 255, 255, 12 * alphaRatio);
-      circle(p.x, p.y, 30 * scale);
-      fill(255, 255, 255, 34 * alphaRatio);
-      circle(p.x, p.y, 16 * scale);
+      fill(255, 255, 255, 10);
+      circle(bh.x, bh.y, coreR * 6.5);
+      fill(255, 255, 255, 26);
+      circle(bh.x, bh.y, coreR * 3.4);
 
-      // טבעות עדשה כבידתית דקות ומסתובבות
+      // טבעת אופק אירועים בהירה וצמודה
       noFill();
-      push();
-      translate(p.x, p.y);
-      rotate(rot);
-
-      stroke(255, 255, 255, 95 * alphaRatio);
+      stroke(255, 255, 255, 195);
       strokeWeight(1.1);
-      arc(0, 0, 16 * scale, 16 * scale, 0, PI * 1.45);
+      circle(bh.x, bh.y, coreR * 2.25);
 
-      stroke(255, 255, 255, 55 * alphaRatio);
+      // 3 זרועות ספירליות קצרות המסתובבות פנימה (סמל חור שחור קלאסי)
+      stroke(255, 255, 255, 115);
       strokeWeight(0.75);
-      arc(0, 0, 26 * scale, 26 * scale, PI * 0.8, TWO_PI * 0.92);
-
-      stroke(255, 255, 255, 28 * alphaRatio);
-      strokeWeight(0.55);
-      arc(0, 0, 40 * scale, 40 * scale, PI * 0.2, PI * 1.15);
-      pop();
-
-      // חלקיקים לבנים עדינים נשאבים ספירלית פנימה
-      stroke(255, 255, 255, 145 * alphaRatio);
-      for (let part of p.particles) {
-        if (!isPaused) {
-          part.r -= part.speed * 7.5;
-          part.ang += part.speed * 1.2;
-          if (part.r < 5 * scale) {
-            part.r = random(24, 46) * scale;
-            part.ang = random(TWO_PI);
-          }
+      for (let arm = 0; arm < 3; arm++) {
+        const startA = rot + (arm * TWO_PI) / 3;
+        beginShape();
+        for (let i = 0; i <= 10; i++) {
+          const t = i / 10;
+          const r = lerp(coreR * 3.6, coreR * 1.05, t);
+          const a = startA + t * 1.45;
+          vertex(bh.x + cos(a) * r, bh.y + sin(a) * r);
         }
-        const px = p.x + cos(part.ang) * part.r;
-        const py = p.y + sin(part.ang) * part.r;
-        strokeWeight(part.size);
-        point(px, py);
+        endShape();
       }
     }
 
-    // מעבר 2: הליבות השחורות הבולעות במצב BLEND (מעל כל הזוהר)
+    // מעבר 2: הליבה השחורה החדה מעל הכל (BLEND)
     blendMode(BLEND);
     noStroke();
-    for (let p of visualJamPoints) {
-      const alphaRatio = min(p.life / 55, 1.0);
-      const coreSize = 8.5 * p.intensity;
-      fill(COLORS.bg[0], COLORS.bg[1], COLORS.bg[2], 255 * alphaRatio);
-      circle(p.x, p.y, coreSize);
+    fill(COLORS.bg[0], COLORS.bg[1], COLORS.bg[2], 255);
+    for (const bh of bhList) {
+      const coreR = 3.4 * bh.scale;
+      circle(bh.x, bh.y, coreR * 2.0);
     }
 
     pop();
@@ -622,7 +625,6 @@
   function drawIsraelMap() {
     push();
 
-    // 1. קווי מתאר דקיקים של המדינות והחופים מסביב
     noFill();
     stroke(COLORS.mapLine[0], COLORS.mapLine[1], COLORS.mapLine[2], 38);
     strokeWeight(0.75);
@@ -635,7 +637,6 @@
       endShape();
     }
 
-    // קפריסין
     fill(COLORS.mapFill[0], COLORS.mapFill[1], COLORS.mapFill[2], 80);
     stroke(COLORS.mapLine[0], COLORS.mapLine[1], COLORS.mapLine[2], 42);
     strokeWeight(0.75);
@@ -646,7 +647,6 @@
     }
     endShape(CLOSE);
 
-    // 2. ישראל (מודגשת בעדינות מעל השכבה האזורית)
     fill(COLORS.mapFill[0], COLORS.mapFill[1], COLORS.mapFill[2], 140);
     stroke(COLORS.mapLine[0], COLORS.mapLine[1], COLORS.mapLine[2], 62);
     strokeWeight(0.95);
@@ -657,7 +657,6 @@
     }
     endShape(CLOSE);
 
-    // 3. כנרת וים המלח
     fill(COLORS.bg[0], COLORS.bg[1], COLORS.bg[2], 220);
     stroke(COLORS.mapLine[0], COLORS.mapLine[1], COLORS.mapLine[2], 48);
     strokeWeight(0.75);
@@ -670,7 +669,6 @@
       endShape(CLOSE);
     }
 
-    // 4. נקודות ציון
     textFont("monospace");
     textSize(9);
     for (const lm of LANDMARKS) {
@@ -703,6 +701,7 @@
       let totalN = 0, totalJ = 0, totalS = 0;
       let totalItems = 0, totalCursor = 0;
       let loadingNames = [];
+      let visibleBlackHoles = [];
 
       blendMode(ADD);
       for (const key of DATASET_ORDER) {
@@ -714,6 +713,8 @@
         }
         stepLayerByTime(L);
         image(L.gfx, 0, 0);
+        for (const bh of L.blackHoles) visibleBlackHoles.push(bh);
+
         totalN += L.stats.normal;
         totalJ += L.stats.jam;
         totalS += L.stats.spoof;
@@ -724,16 +725,18 @@
       }
       blendMode(BLEND);
 
-      drawBlackHoleAnomalies();
+      drawBlackHoleCores(visibleBlackHoles);
 
       if (showHUD) {
         drawSubtleHUD(totalN, totalJ, totalS, totalCursor, totalItems, loadingNames);
       }
     } else {
       if (!isPaused) updateSimulationContinuous();
+      blendMode(ADD);
       image(simLayer, 0, 0);
+      blendMode(BLEND);
       renderSimAircraft();
-      drawBlackHoleAnomalies();
+      drawBlackHoleCores(simBlackHoles);
     }
   }
 
@@ -806,8 +809,8 @@
     mode = "SIM";
     isPaused = false;
     clearGfx(simLayer);
+    simBlackHoles = [];
     aircraftMap.clear();
-    visualJamPoints = [];
     simPlanes = [];
     for (let i = 0; i < 36; i++) simPlanes.push(createSimPlane("SIM" + i));
     updateUIState();
@@ -891,7 +894,7 @@
         noStroke(); fill(...COLORS.normal, 220); circle(ac.vx, ac.vy, 2.5);
       } else if (ac.state === "JAM") {
         j++;
-        if (!isPaused) addVisualJamPoint(ac.vx, ac.vy);
+        if (!isPaused && frameCount % 3 === 0) registerBlackHoleHit(simLayer, simBlackHoles, ac.vx, ac.vy);
       } else {
         s++;
         if (!isPaused && moved > 0.2 && moved < 80) etchSpoofFracture(simLayer, ac.prevVx, ac.prevVy, ac.vx, ac.vy);
@@ -914,7 +917,7 @@
       if (mode === "DATA") resetActiveLayersPlayback();
       else {
         clearGfx(simLayer);
-        visualJamPoints = [];
+        simBlackHoles = [];
       }
     });
     document.getElementById("btn-full").addEventListener("click", () => fullscreen(!fullscreen()));
@@ -978,7 +981,7 @@
         if (mode === "DATA") resetActiveLayersPlayback();
         else {
           clearGfx(simLayer);
-          visualJamPoints = [];
+          simBlackHoles = [];
         }
         break;
       case "KeyM":   toggleMode(); break;
