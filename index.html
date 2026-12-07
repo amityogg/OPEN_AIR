@@ -57,21 +57,16 @@
       background: rgba(235, 242, 255, 0.16);
       box-shadow: 0 0 10px rgba(235, 242, 255, 0.18);
     }
-    .ui-btn.layers-btn.active {
-      border-color: #ff1c34;
-      box-shadow: 0 0 12px rgba(255, 28, 52, 0.3);
-    }
   </style>
 </head>
 <body>
 
-  <!-- צד ימין: כפתורי הקבצים -->
+  <!-- צד ימין: כפתורי הקבצים (בחירה מרובה במקביל) -->
   <div id="panel-right" class="ui-panel right">
     <button class="ui-btn" data-dataset="march">March26</button>
     <button class="ui-btn" data-dataset="nov">Nov26</button>
     <button class="ui-btn" data-dataset="traffic">Traffic week</button>
     <button class="ui-btn" data-dataset="spoof">Spoofing week</button>
-    <button class="ui-btn layers-btn" data-dataset="layers">Layers</button>
   </div>
 
   <!-- צד שמאל: כפתורי שליטה קיימים -->
@@ -104,11 +99,12 @@
 
   // מיפוי הקבצים
   const DATASETS = {
-    march:   { label: "March26",       file: "israel_anomalies_2026_MARCH.csv", type: "anomalies" },
-    nov:     { label: "Nov26",         file: "israel_anomalies_2026_NOV.csv",   type: "anomalies" },
-    traffic: { label: "Traffic week",  file: "israel_traffic_week.csv",         type: "tracks" },
-    spoof:   { label: "Spoofing week", file: "spoofing_top_week.csv",           type: "tracks" }
+    march:   { label: "March26",       short: "MARCH26", file: "israel_anomalies_2026_MARCH.csv", type: "anomalies" },
+    nov:     { label: "Nov26",         short: "NOV26",   file: "israel_anomalies_2026_NOV.csv",   type: "anomalies" },
+    traffic: { label: "Traffic week",  short: "TRAFFIC", file: "israel_traffic_week.csv",         type: "tracks" },
+    spoof:   { label: "Spoofing week", short: "SPOOF",   file: "spoofing_top_week.csv",           type: "tracks" }
   };
+  const DATASET_ORDER = ["march", "nov", "traffic", "spoof"];
 
   // דרגות מהירות לניגון לפי זמן (דקות דאטה לכל פריים)
   const SPEED_LEVELS = [
@@ -180,13 +176,14 @@
   let datasetCache = {};
   let drawQueue = [];
   let drawCursor = 0;
+  let loadGeneration = 0;
 
-  let currentSimTime = 0;       // חותמת הזמן הנוכחית בניגון (ms)
-  let speedIndex = 2;           // ברירת מחדל: 1x
+  let currentSimTime = 0;
+  let speedIndex = 2; // ברירת מחדל: 1x
   let isPaused = false;
 
-  let mode = "DATA";            // "DATA" | "SIM"
-  let activeDataset = "traffic";
+  let mode = "DATA"; // "DATA" | "SIM"
+  let activeDatasets = new Set(["traffic"]); // קבוצת השכבות הפעילות במקביל
   let statusMessage = "";
   let stats = { normal: 0, jam: 0, spoof: 0 };
 
@@ -199,7 +196,7 @@
     pixelDensity(1);
     initMemoryLayer();
     bindUI();
-    selectDataset("traffic");
+    rebuildActiveLayers();
   }
 
   function initMemoryLayer() {
@@ -332,9 +329,7 @@
         }
       }
 
-      // מיון כרונולוגי לפי חותמת זמן
       items.sort((a, b) => a.ts - b.ts);
-
       datasetCache[key] = { items, empty: items.length === 0 };
       return datasetCache[key];
     } catch (err) {
@@ -343,9 +338,22 @@
     }
   }
 
-  async function selectDataset(key) {
+  // הדלקה / כיבוי של קובץ בודד במקביל לשאר הקבצים
+  function toggleDataset(key) {
+    if (mode === "SIM") {
+      mode = "DATA";
+      if (!activeDatasets.has(key)) activeDatasets.add(key);
+    } else {
+      if (activeDatasets.has(key)) activeDatasets.delete(key);
+      else activeDatasets.add(key);
+    }
+    rebuildActiveLayers();
+  }
+
+  // טעינה ומיזוג של כל השכבות המסומנות כרגע
+  async function rebuildActiveLayers() {
+    const gen = ++loadGeneration;
     mode = "DATA";
-    activeDataset = key;
     updateUIState();
     clearMemoryLayer();
     aircraftMap.clear();
@@ -355,27 +363,29 @@
     isPaused = false;
     stats = { normal: 0, jam: 0, spoof: 0 };
 
-    if (key === "layers") {
-      statusMessage = "Loading all 4 layers...";
-      const keys = ["march", "nov", "traffic", "spoof"];
-      const results = await Promise.all(keys.map(k => loadCSVDataset(k)));
-      for (const r of results) {
-        if (r && r.items) drawQueue.push(...r.items);
-      }
-      drawQueue.sort((a, b) => a.ts - b.ts);
-      statusMessage = drawQueue.length ? "" : "No data found in layers";
-    } else {
-      const res = await loadCSVDataset(key);
-      if (res.empty) {
-        statusMessage = `${DATASETS[key].label}: file is empty`;
-      } else if (!res.error) {
-        drawQueue = res.items;
-        statusMessage = "";
-      }
+    if (activeDatasets.size === 0) {
+      statusMessage = "Select one or more layers";
+      return;
     }
 
+    const keys = DATASET_ORDER.filter(k => activeDatasets.has(k));
+    statusMessage = keys.length > 1 ? `Loading ${keys.length} layers...` : `Loading ${DATASETS[keys[0]].label}...`;
+
+    const results = await Promise.all(keys.map(k => loadCSVDataset(k)));
+    if (gen !== loadGeneration) return; // מונע התנגשות בלחיצות מהירות
+
+    const merged = [];
+    for (const r of results) {
+      if (r && r.items) merged.push(...r.items);
+    }
+    merged.sort((a, b) => a.ts - b.ts);
+
+    drawQueue = merged;
     if (drawQueue.length > 0) {
       currentSimTime = drawQueue[0].ts;
+      statusMessage = "";
+    } else {
+      statusMessage = "No data in selected layer(s)";
     }
   }
 
@@ -394,7 +404,6 @@
       currentSimTime = nextTs;
     }
 
-    // מגבלת בטיחות לפריים כדי לשמור על אנימציה חלקה גם במהירות MAX
     const maxPerFrame = 4500;
     let drawnThisFrame = 0;
 
@@ -426,7 +435,6 @@
       drawnThisFrame++;
     }
 
-    // מעדכן את השעון לזמן האמיתי של הנקודה האחרונה שצוירה
     if (drawCursor > 0) {
       currentSimTime = Math.max(currentSimTime, drawQueue[drawCursor - 1].ts);
     }
@@ -555,15 +563,16 @@
 
     const y = height - 20;
 
-    // צד שמאל: שם הקובץ + תאריך בחודש ושעה ביום (TS)
+    // צד שמאל: שמות השכבות הפעילות + תאריך בחודש ושעה ביום (TS)
     let tag = "[SIM]";
     if (mode === "DATA") {
-      const name = activeDataset === "layers"
-        ? "LAYERS"
-        : DATASETS[activeDataset].label.toUpperCase();
+      const activeNames = DATASET_ORDER
+        .filter(k => activeDatasets.has(k))
+        .map(k => DATASETS[k].short);
+      const nameStr = activeNames.length ? activeNames.join(" + ") : "NONE";
       const tsStr = formatTimestamp(currentSimTime);
       const pauseTag = isPaused ? " | PAUSED" : "";
-      tag = `[${name} | ${tsStr}${pauseTag}]`;
+      tag = `[${nameStr} | ${tsStr}${pauseTag}]`;
     }
 
     fill(255, 185);
@@ -715,7 +724,7 @@
   // ==========================================================
   function bindUI() {
     document.querySelectorAll("[data-dataset]").forEach(btn => {
-      btn.addEventListener("click", () => selectDataset(btn.dataset.dataset));
+      btn.addEventListener("click", () => toggleDataset(btn.dataset.dataset));
     });
 
     document.getElementById("btn-mode").addEventListener("click", toggleMode);
@@ -731,7 +740,7 @@
 
   function updateUIState() {
     document.querySelectorAll("[data-dataset]").forEach(btn => {
-      btn.classList.toggle("active", mode === "DATA" && btn.dataset.dataset === activeDataset);
+      btn.classList.toggle("active", mode === "DATA" && activeDatasets.has(btn.dataset.dataset));
     });
     document.getElementById("btn-mode").textContent = mode === "SIM" ? "Mode: SIM" : "Mode: DATA";
     document.getElementById("btn-mode").classList.toggle("active", mode === "SIM");
@@ -741,7 +750,7 @@
   }
 
   function toggleMode() {
-    if (mode === "SIM") selectDataset(activeDataset);
+    if (mode === "SIM") rebuildActiveLayers();
     else initSimulation();
   }
   function toggleMap() { showMap = !showMap; updateUIState(); }
@@ -763,7 +772,7 @@
       case "Space":
         e.preventDefault();
         if (mode === "DATA" && drawCursor >= drawQueue.length && drawQueue.length > 0) {
-          resetPlayback(); // אם הניגון הסתיים, Space מנגן מחדש מההתחלה
+          resetPlayback();
         } else {
           isPaused = !isPaused;
         }
@@ -774,11 +783,10 @@
       case "ArrowLeft":
         speedIndex = Math.max(0, speedIndex - 1);
         break;
-      case "Digit1": selectDataset("march"); break;
-      case "Digit2": selectDataset("nov"); break;
-      case "Digit3": selectDataset("traffic"); break;
-      case "Digit4": selectDataset("spoof"); break;
-      case "Digit5": selectDataset("layers"); break;
+      case "Digit1": toggleDataset("march"); break;
+      case "Digit2": toggleDataset("nov"); break;
+      case "Digit3": toggleDataset("traffic"); break;
+      case "Digit4": toggleDataset("spoof"); break;
       case "KeyF":   fullscreen(!fullscreen()); break;
       case "KeyG":   toggleMap(); break;
       case "KeyC":   toggleColor(); break;
