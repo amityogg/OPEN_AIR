@@ -110,6 +110,17 @@
     spoof:   { label: "Spoofing week", file: "spoofing_top_week.csv",           type: "tracks" }
   };
 
+  // דרגות מהירות לניגון לפי זמן (דקות דאטה לכל פריים)
+  const SPEED_LEVELS = [
+    { label: "0.25x", minPerFrame: 0.5 },
+    { label: "0.5x",  minPerFrame: 1.5 },
+    { label: "1x",    minPerFrame: 4   },
+    { label: "2x",    minPerFrame: 12  },
+    { label: "4x",    minPerFrame: 35  },
+    { label: "8x",    minPerFrame: 120 },
+    { label: "MAX",   minPerFrame: 720 }
+  ];
+
   // ==========================================================
   // נתוני מפת ארץ ישראל והסביבה
   // ==========================================================
@@ -162,13 +173,17 @@
   ];
 
   // ==========================================================
-  // משתני מערכת, מטמון קבצים ותור ציור הדרגתי
+  // משתני מערכת, מטמון קבצים וניגון כרונולוגי לפי זמן
   // ==========================================================
   let memoryLayer;
   let aircraftMap = new Map();
-  let datasetCache = {};        // שמירת קבצים שנטענו בזיכרון
-  let drawQueue = [];           // תור מקטעים לציור חלק על שכבת הזיכרון
+  let datasetCache = {};
+  let drawQueue = [];
   let drawCursor = 0;
+
+  let currentSimTime = 0;       // חותמת הזמן הנוכחית בניגון (ms)
+  let speedIndex = 2;           // ברירת מחדל: 1x
+  let isPaused = false;
 
   let mode = "DATA";            // "DATA" | "SIM"
   let activeDataset = "traffic";
@@ -202,8 +217,8 @@
   function windowResized() {
     resizeCanvas(windowWidth, windowHeight);
     initMemoryLayer();
-    if (mode === "DATA") {
-      drawCursor = 0; // מצייר מחדש את השכבה הפעילה בפרופורציות החדשות
+    if (mode === "DATA" && drawQueue.length > 0) {
+      resetPlayback();
     }
   }
 
@@ -215,8 +230,23 @@
     return { x, y };
   }
 
+  function formatTimestamp(ms) {
+    if (!ms || isNaN(ms)) return "--/-- --:--";
+    const d = new Date(ms);
+    const pad = (n) => String(n).padStart(2, "0");
+    return `${pad(d.getDate())}/${pad(d.getMonth() + 1)} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  }
+
+  function resetPlayback() {
+    clearMemoryLayer();
+    drawCursor = 0;
+    stats = { normal: 0, jam: 0, spoof: 0 };
+    currentSimTime = drawQueue.length ? drawQueue[0].ts : 0;
+    isPaused = false;
+  }
+
   // ==========================================================
-  // טעינה ופענוח של קבצי ה-CSV
+  // טעינה, פענוח ומיון כרונולוגי של קבצי ה-CSV
   // ==========================================================
   async function loadCSVDataset(key) {
     if (datasetCache[key]) return datasetCache[key];
@@ -239,6 +269,7 @@
       const idx = (name) => headers.indexOf(name);
 
       const iTrack   = idx("track_id");
+      const iTs      = idx("timestamp");
       const iLat     = idx("latitude");
       const iLon     = idx("longitude");
       const iPrevLat = idx("prev_latitude");
@@ -259,6 +290,8 @@
         const lon = parseFloat(cols[iLon]);
         if (isNaN(lat) || isNaN(lon)) continue;
 
+        const ts = iTs >= 0 ? Date.parse(cols[iTs].trim()) : 0;
+
         if (cfg.type === "anomalies") {
           const anom = (cols[iAnom] || "").trim();
           const pLat = parseFloat(cols[iPrevLat]);
@@ -266,13 +299,19 @@
           if (anom === "Spoofing" || anom === "Both") {
             items.push({
               kind: "SPOOF",
+              ts: isNaN(ts) ? 0 : ts,
               lat1: isNaN(pLat) ? lat : pLat,
               lon1: isNaN(pLon) ? lon : pLon,
               lat2: lat,
               lon2: lon
             });
           } else {
-            items.push({ kind: "JAM", lat, lon });
+            items.push({
+              kind: "JAM",
+              ts: isNaN(ts) ? 0 : ts,
+              lat,
+              lon
+            });
           }
         } else {
           const track = cols[iTrack];
@@ -280,6 +319,7 @@
           if (track === lastTrack && lastLat !== null) {
             items.push({
               kind: isSpoof ? "SPOOF" : "NORMAL",
+              ts: isNaN(ts) ? 0 : ts,
               lat1: lastLat,
               lon1: lastLon,
               lat2: lat,
@@ -291,6 +331,9 @@
           lastLon = lon;
         }
       }
+
+      // מיון כרונולוגי לפי חותמת זמן
+      items.sort((a, b) => a.ts - b.ts);
 
       datasetCache[key] = { items, empty: items.length === 0 };
       return datasetCache[key];
@@ -308,15 +351,18 @@
     aircraftMap.clear();
     drawQueue = [];
     drawCursor = 0;
+    currentSimTime = 0;
+    isPaused = false;
     stats = { normal: 0, jam: 0, spoof: 0 };
 
     if (key === "layers") {
       statusMessage = "Loading all 4 layers...";
-      const keys = ["traffic", "spoof", "nov", "march"];
+      const keys = ["march", "nov", "traffic", "spoof"];
       const results = await Promise.all(keys.map(k => loadCSVDataset(k)));
       for (const r of results) {
         if (r && r.items) drawQueue.push(...r.items);
       }
+      drawQueue.sort((a, b) => a.ts - b.ts);
       statusMessage = drawQueue.length ? "" : "No data found in layers";
     } else {
       const res = await loadCSVDataset(key);
@@ -327,19 +373,35 @@
         statusMessage = "";
       }
     }
+
+    if (drawQueue.length > 0) {
+      currentSimTime = drawQueue[0].ts;
+    }
   }
 
   // ==========================================================
-  // ציור הדרגתי של הנתונים על שכבת הזיכרון (Flight Patterns)
+  // ניגון כרונולוגי לפי זמן (Time-based Playback)
   // ==========================================================
-  function processDrawQueue() {
-    if (drawCursor >= drawQueue.length) return;
+  function processDrawQueueByTime() {
+    if (isPaused || drawCursor >= drawQueue.length) return;
 
-    const batchSize = 2200;
-    const end = Math.min(drawCursor + batchSize, drawQueue.length);
+    const stepMs = SPEED_LEVELS[speedIndex].minPerFrame * 60 * 1000;
+    currentSimTime += stepMs;
 
-    for (let i = drawCursor; i < end; i++) {
-      const item = drawQueue[i];
+    // אם יש פער גדול בלי נתונים (מעל 4 שעות), קופץ אוטומטית לנקודה הבאה
+    const nextTs = drawQueue[drawCursor].ts;
+    if (nextTs > currentSimTime + 4 * 60 * 60 * 1000) {
+      currentSimTime = nextTs;
+    }
+
+    // מגבלת בטיחות לפריים כדי לשמור על אנימציה חלקה גם במהירות MAX
+    const maxPerFrame = 4500;
+    let drawnThisFrame = 0;
+
+    while (drawCursor < drawQueue.length && drawnThisFrame < maxPerFrame) {
+      const item = drawQueue[drawCursor];
+      if (item.ts > currentSimTime) break;
+
       if (item.kind === "NORMAL") {
         stats.normal++;
         const p1 = geoToScreen(item.lat1, item.lon1);
@@ -349,18 +411,25 @@
         }
       } else if (item.kind === "JAM") {
         stats.jam++;
-        // דילול עדין בקבצים ענקיים כדי לשמור על אסתטיקת ערפל ולא כתם אטום
-        if (drawQueue.length > 50000 && i % 4 !== 0) continue;
-        const p = geoToScreen(item.lat, item.lon);
-        etchJammingPoint(p.x, p.y);
+        if (!(drawQueue.length > 50000 && drawCursor % 4 !== 0)) {
+          const p = geoToScreen(item.lat, item.lon);
+          etchJammingPoint(p.x, p.y);
+        }
       } else if (item.kind === "SPOOF") {
         stats.spoof++;
         const p1 = geoToScreen(item.lat1, item.lon1);
         const p2 = geoToScreen(item.lat2, item.lon2);
         etchSpoofFracture(p1.x, p1.y, p2.x, p2.y);
       }
+
+      drawCursor++;
+      drawnThisFrame++;
     }
-    drawCursor = end;
+
+    // מעדכן את השעון לזמן האמיתי של הנקודה האחרונה שצוירה
+    if (drawCursor > 0) {
+      currentSimTime = Math.max(currentSimTime, drawQueue[drawCursor - 1].ts);
+    }
   }
 
   function etchNormalLine(x1, y1, x2, y2) {
@@ -468,11 +537,11 @@
     if (showMap) drawIsraelMap();
 
     if (mode === "DATA") {
-      processDrawQueue();
+      processDrawQueueByTime();
       image(memoryLayer, 0, 0);
       if (showHUD) drawSubtleHUD(stats.normal, stats.jam, stats.spoof);
     } else {
-      updateSimulationContinuous();
+      if (!isPaused) updateSimulationContinuous();
       image(memoryLayer, 0, 0);
       renderSimAircraft();
     }
@@ -485,35 +554,45 @@
     noStroke();
 
     const y = height - 20;
-    const tag = mode === "SIM"
-      ? "[SIM]"
-      : `[${activeDataset === "layers" ? "LAYERS (ALL 4)" : DATASETS[activeDataset].label.toUpperCase()}]`;
 
-    fill(255, 165);
+    // צד שמאל: שם הקובץ + תאריך בחודש ושעה ביום (TS)
+    let tag = "[SIM]";
+    if (mode === "DATA") {
+      const name = activeDataset === "layers"
+        ? "LAYERS"
+        : DATASETS[activeDataset].label.toUpperCase();
+      const tsStr = formatTimestamp(currentSimTime);
+      const pauseTag = isPaused ? " | PAUSED" : "";
+      tag = `[${name} | ${tsStr}${pauseTag}]`;
+    }
+
+    fill(255, 185);
     text(tag, 24, y);
 
-    const off = 210;
+    const tagW = textWidth(tag) + 22;
     fill(...COLORS.normal, 180);
-    text(`NORMAL ${n}`, off, y);
+    text(`NORMAL ${n}`, 24 + tagW, y);
 
     fill(...COLORS.jamming, 220);
-    text(`JAMMING ${j}`, off + 115, y);
+    text(`JAMMING ${j}`, 24 + tagW + 115, y);
 
     fill(...spoofCol, 240);
-    text(`SPOOFING ${s}`, off + 235, y);
+    text(`SPOOFING ${s}`, 24 + tagW + 235, y);
 
+    // צד ימין: הינט לשינוי מהירות עם החיצים + סטטוס טעינה
+    textAlign(RIGHT);
     if (statusMessage) {
       fill(255, 140, 60, 220);
-      textAlign(RIGHT);
       text(statusMessage, width - 24, y);
-      textAlign(LEFT);
-    } else if (mode === "DATA" && drawCursor < drawQueue.length) {
-      const pct = Math.floor((drawCursor / drawQueue.length) * 100);
-      fill(255, 110);
-      textAlign(RIGHT);
-      text(`Rendering ${pct}%`, width - 24, y);
-      textAlign(LEFT);
+    } else {
+      const spd = SPEED_LEVELS[speedIndex].label;
+      const pct = (mode === "DATA" && drawQueue.length > 0)
+        ? ` | ${Math.floor((drawCursor / drawQueue.length) * 100)}%`
+        : "";
+      fill(255, 105);
+      text(`Space: Pause/Replay | ←/→: Speed (${spd})${pct}`, width - 24, y);
     }
+    textAlign(LEFT);
   }
 
   // ==========================================================
@@ -536,6 +615,7 @@
   function initSimulation() {
     mode = "SIM";
     statusMessage = "";
+    isPaused = false;
     clearMemoryLayer();
     aircraftMap.clear();
     simPlanes = [];
@@ -609,20 +689,22 @@
     let n = 0, j = 0, s = 0;
     for (const ac of aircraftMap.values()) {
       ac.prevVx = ac.vx; ac.prevVy = ac.vy;
-      ac.vx = lerp(ac.vx, ac.tx, 0.14);
-      ac.vy = lerp(ac.vy, ac.ty, 0.14);
+      if (!isPaused) {
+        ac.vx = lerp(ac.vx, ac.tx, 0.14);
+        ac.vy = lerp(ac.vy, ac.ty, 0.14);
+      }
       const moved = dist(ac.prevVx, ac.prevVy, ac.vx, ac.vy);
 
       if (ac.state === "NORMAL") {
         n++;
-        if (moved > 0.15 && moved < 80) etchNormalLine(ac.prevVx, ac.prevVy, ac.vx, ac.vy);
+        if (!isPaused && moved > 0.15 && moved < 80) etchNormalLine(ac.prevVx, ac.prevVy, ac.vx, ac.vy);
         noStroke(); fill(...COLORS.normal, 220); circle(ac.vx, ac.vy, 2.5);
       } else if (ac.state === "JAM") {
         j++;
-        if (frameCount % 2 === 0) etchJammingPoint(ac.vx, ac.vy);
+        if (!isPaused && frameCount % 2 === 0) etchJammingPoint(ac.vx, ac.vy);
       } else {
         s++;
-        if (moved > 0.2 && moved < 80) etchSpoofFracture(ac.prevVx, ac.prevVy, ac.vx, ac.vy);
+        if (!isPaused && moved > 0.2 && moved < 80) etchSpoofFracture(ac.prevVx, ac.prevVy, ac.vx, ac.vy);
       }
     }
     if (showHUD) drawSubtleHUD(n, j, s);
@@ -639,7 +721,10 @@
     document.getElementById("btn-mode").addEventListener("click", toggleMode);
     document.getElementById("btn-map").addEventListener("click", toggleMap);
     document.getElementById("btn-color").addEventListener("click", toggleColor);
-    document.getElementById("btn-clear").addEventListener("click", () => clearMemoryLayer());
+    document.getElementById("btn-clear").addEventListener("click", () => {
+      if (mode === "DATA") resetPlayback();
+      else clearMemoryLayer();
+    });
     document.getElementById("btn-full").addEventListener("click", () => fullscreen(!fullscreen()));
     document.getElementById("btn-hud").addEventListener("click", toggleHUD);
   }
@@ -663,11 +748,7 @@
   function toggleColor() {
     useGreenSpoof = !useGreenSpoof;
     updateUIState();
-    if (mode === "DATA") {
-      clearMemoryLayer();
-      drawCursor = 0;
-      stats = { normal: 0, jam: 0, spoof: 0 };
-    }
+    if (mode === "DATA") resetPlayback();
   }
   function toggleHUD() {
     showHUD = !showHUD;
@@ -679,6 +760,20 @@
   window.addEventListener("keydown", (e) => {
     if (e.metaKey || e.ctrlKey || e.altKey) return;
     switch (e.code) {
+      case "Space":
+        e.preventDefault();
+        if (mode === "DATA" && drawCursor >= drawQueue.length && drawQueue.length > 0) {
+          resetPlayback(); // אם הניגון הסתיים, Space מנגן מחדש מההתחלה
+        } else {
+          isPaused = !isPaused;
+        }
+        break;
+      case "ArrowRight":
+        speedIndex = Math.min(SPEED_LEVELS.length - 1, speedIndex + 1);
+        break;
+      case "ArrowLeft":
+        speedIndex = Math.max(0, speedIndex - 1);
+        break;
       case "Digit1": selectDataset("march"); break;
       case "Digit2": selectDataset("nov"); break;
       case "Digit3": selectDataset("traffic"); break;
@@ -688,7 +783,10 @@
       case "KeyG":   toggleMap(); break;
       case "KeyC":   toggleColor(); break;
       case "KeyH":   toggleHUD(); break;
-      case "KeyX":   clearMemoryLayer(); break;
+      case "KeyX":
+        if (mode === "DATA") resetPlayback();
+        else clearMemoryLayer();
+        break;
       case "KeyM":   toggleMode(); break;
     }
   });
