@@ -12,33 +12,106 @@
       height: 100%;
       overflow: hidden;
       background: #030406;
-      cursor: none;
+      font-family: monospace;
+      color: #e8eef8;
     }
     canvas { display: block; }
+
+    /* פאנלים של כפתורים — ימין לקבצים, שמאל לשליטה */
+    .ui-panel {
+      position: fixed;
+      top: 50%;
+      transform: translateY(-50%);
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      z-index: 20;
+      transition: opacity 0.25s ease;
+    }
+    .ui-panel.right { right: 20px; align-items: flex-end; }
+    .ui-panel.left  { left: 20px;  align-items: flex-start; }
+    .ui-panel.hidden { opacity: 0; pointer-events: none; }
+
+    .ui-btn {
+      background: rgba(10, 14, 22, 0.72);
+      border: 1px solid rgba(140, 165, 195, 0.32);
+      color: rgba(235, 242, 255, 0.82);
+      font-family: monospace;
+      font-size: 11px;
+      letter-spacing: 0.4px;
+      padding: 7px 12px;
+      cursor: pointer;
+      min-width: 118px;
+      text-align: center;
+      backdrop-filter: blur(4px);
+      transition: all 0.15s ease;
+    }
+    .ui-btn:hover {
+      border-color: rgba(235, 242, 255, 0.75);
+      color: #ffffff;
+      background: rgba(24, 34, 52, 0.88);
+    }
+    .ui-btn.active {
+      border-color: #ffffff;
+      color: #ffffff;
+      background: rgba(235, 242, 255, 0.16);
+      box-shadow: 0 0 10px rgba(235, 242, 255, 0.18);
+    }
+    .ui-btn.layers-btn.active {
+      border-color: #ff1c34;
+      box-shadow: 0 0 12px rgba(255, 28, 52, 0.3);
+    }
   </style>
 </head>
 <body>
+
+  <!-- צד ימין: כפתורי הקבצים -->
+  <div id="panel-right" class="ui-panel right">
+    <button class="ui-btn" data-dataset="march">March26</button>
+    <button class="ui-btn" data-dataset="nov">Nov26</button>
+    <button class="ui-btn" data-dataset="traffic">Traffic week</button>
+    <button class="ui-btn" data-dataset="spoof">Spoofing week</button>
+    <button class="ui-btn layers-btn" data-dataset="layers">Layers</button>
+  </div>
+
+  <!-- צד שמאל: כפתורי שליטה קיימים -->
+  <div id="panel-left" class="ui-panel left">
+    <button class="ui-btn" id="btn-mode">Mode: DATA</button>
+    <button class="ui-btn active" id="btn-map">Map: ON</button>
+    <button class="ui-btn" id="btn-color">Spoof: RED</button>
+    <button class="ui-btn" id="btn-clear">Clear (X)</button>
+    <button class="ui-btn" id="btn-full">Fullscreen (F)</button>
+    <button class="ui-btn" id="btn-hud">Hide HUD (H)</button>
+  </div>
+
 <script>
   // ==========================================================
-  // פלטת צבעים והגדרות מרחב
+  // פלטת צבעים והגדרות מרחב (זהה לעיצוב הקיים)
   // ==========================================================
   const COLORS = {
-    bg:         [3, 4, 6],         // שחור עמוק מוחלט
-    mapLine:    [140, 165, 195],   // קווי מפה עדינים מאוד
-    mapFill:    [16, 22, 32],      // מילוי עדין לשטח היבשה
-    normal:     [235, 242, 255],   // לבן עדין (הצטברות זוהרת ב-ADD)
-    jamming:    [95, 130, 170],    // אפור-כחול מעורפל
-    spoofRed:   [255, 28, 52],     // אדום חד
-    spoofGreen: [0, 255, 115]      // ירוק זרחני
+    bg:         [3, 4, 6],
+    mapLine:    [140, 165, 195],
+    mapFill:    [16, 22, 32],
+    normal:     [235, 242, 255],
+    jamming:    [95, 130, 170],
+    spoofRed:   [255, 28, 52],
+    spoofGreen: [0, 255, 115]
   };
 
-  // מרכז המפה והיטל שומר פרופורציות (ללא עיוות על מסך רחב)
   const MAP_CENTER = { lat: 31.70, lon: 34.85 };
   const LAT_SPAN = 4.9;
   const LON_COS = Math.cos(MAP_CENTER.lat * Math.PI / 180);
 
+  // מיפוי הקבצים
+  const DATASETS = {
+    march:   { label: "March26",       file: "israel_anomalies_2026_MARCH.csv", type: "anomalies" },
+    nov:     { label: "Nov26",         file: "israel_anomalies_2026_NOV.csv",   type: "anomalies" },
+    traffic: { label: "Traffic week",  file: "israel_traffic_week.csv",         type: "tracks" },
+    spoof:   { label: "Spoofing week", file: "spoofing_top_week.csv",           type: "tracks" }
+  };
+
   // ==========================================================
-  // נתוני מפת ארץ ישראל והסביבה (קואורדינטות וקטוריות [lat, lon])
+  // נתוני מפת ארץ ישראל והסביבה
   // ==========================================================
   const ISRAEL_OUTLINE = [
     [33.09, 35.10],
@@ -71,18 +144,15 @@
   const COAST_SOUTH = [
     [31.22, 34.27], [31.13, 33.80], [31.05, 33.20]
   ];
-
   const KINNERET = [
     [32.89, 35.58], [32.85, 35.64], [32.78, 35.65],
     [32.71, 35.60], [32.75, 35.55], [32.84, 35.54]
   ];
-
   const DEAD_SEA = [
     [31.76, 35.51], [31.65, 35.56], [31.40, 35.54],
     [31.25, 35.45], [31.05, 35.42], [31.07, 35.36],
     [31.30, 35.39], [31.55, 35.42], [31.73, 35.46]
   ];
-
   const LANDMARKS = [
     { name: "TLV / BEN GURION", lat: 32.01, lon: 34.88, align: "left" },
     { name: "HAIFA",            lat: 32.81, lon: 34.99, align: "right" },
@@ -92,29 +162,29 @@
   ];
 
   // ==========================================================
-  // שכבות ומשתני מערכת + ניגון הקלטה
+  // משתני מערכת, מטמון קבצים ותור ציור הדרגתי
   // ==========================================================
   let memoryLayer;
   let aircraftMap = new Map();
+  let datasetCache = {};        // שמירת קבצים שנטענו בזיכרון
+  let drawQueue = [];           // תור מקטעים לציור חלק על שכבת הזיכרון
+  let drawCursor = 0;
 
-  let historyData = [];       // מערך הדגימות מ-history.json
-  let historyIndex = 0;       // הדגימה הנוכחית שמתנגנת
-  let currentTimestamp = 0;   // חותמת הזמן של הדגימה הנוכחית
-  let stepIntervalMs = 650;   // מהירות מעבר בין דגימות (מילישניות)
-  let lastStepTime = 0;
-  let isPaused = false;
+  let mode = "DATA";            // "DATA" | "SIM"
+  let activeDataset = "traffic";
+  let statusMessage = "";
+  let stats = { normal: 0, jam: 0, spoof: 0 };
 
-  let mode = "LOADING";       // "LOADING" | "HISTORY" | "BACKUP" | "OFFLINE" | "SIM"
-  let lastError = "";
-  let useGreenSpoof = false;  // מקש C: אדום / ירוק זרחני
-  let showMap = true;         // מקש G: הצגה / הסתרה של המפה
-  let showHUD = true;         // מקש H: הצגה / הסתרה של שורת הסטטוס
+  let useGreenSpoof = false;
+  let showMap = true;
+  let showHUD = true;
 
   function setup() {
     createCanvas(windowWidth, windowHeight);
     pixelDensity(1);
     initMemoryLayer();
-    loadHistoryData();
+    bindUI();
+    selectDataset("traffic");
   }
 
   function initMemoryLayer() {
@@ -131,9 +201,10 @@
 
   function windowResized() {
     resizeCanvas(windowWidth, windowHeight);
-    const oldMem = memoryLayer;
     initMemoryLayer();
-    if (oldMem) memoryLayer.image(oldMem, 0, 0, width, height);
+    if (mode === "DATA") {
+      drawCursor = 0; // מצייר מחדש את השכבה הפעילה בפרופורציות החדשות
+    }
   }
 
   function geoToScreen(lat, lon) {
@@ -145,69 +216,192 @@
   }
 
   // ==========================================================
-  // טעינת ההקלטה (history.json) עם גיבוי ל-backup.json
+  // טעינה ופענוח של קבצי ה-CSV
   // ==========================================================
-  async function loadHistoryData() {
-    mode = "LOADING";
-    lastError = "";
+  async function loadCSVDataset(key) {
+    if (datasetCache[key]) return datasetCache[key];
+
+    const cfg = DATASETS[key];
+    statusMessage = `Loading ${cfg.label}...`;
 
     try {
-      const res = await fetch("history.json?t=" + Date.now());
-      if (res.ok) {
-        const data = await res.json();
-        if (Array.isArray(data) && data.length > 0) {
-          historyData = data;
-          historyIndex = 0;
-          mode = "HISTORY";
-          playHistorySnapshot(0);
-          lastStepTime = millis();
-          return;
-        }
-        lastError = "history.json is empty";
-      } else {
-        lastError = `history.json: HTTP ${res.status}`;
-      }
-    } catch (err) {
-      lastError = `history.json: ${err.message}`;
-    }
+      const res = await fetch(cfg.file + "?t=" + Date.now());
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const text = await res.text();
+      const lines = text.trim().split(/\r?\n/);
 
-    // גיבוי ל-backup.json אם history.json לא זמין
-    try {
-      const bRes = await fetch("backup.json");
-      if (bRes.ok) {
-        const bData = await bRes.json();
-        if (bData && Array.isArray(bData.ac)) {
-          mode = "BACKUP";
-          lastError = "";
-          ingestAircraft(bData.ac);
-          return;
+      if (lines.length < 2) {
+        datasetCache[key] = { items: [], empty: true };
+        return datasetCache[key];
+      }
+
+      const headers = lines[0].split(",").map(h => h.trim());
+      const idx = (name) => headers.indexOf(name);
+
+      const iTrack   = idx("track_id");
+      const iLat     = idx("latitude");
+      const iLon     = idx("longitude");
+      const iPrevLat = idx("prev_latitude");
+      const iPrevLon = idx("prev_longitude");
+      const iAnom    = idx("anomaly_type");
+      const iSpoof   = idx("is_spoof_jump");
+
+      const items = [];
+      let lastTrack = null;
+      let lastLat = null;
+      let lastLon = null;
+
+      for (let i = 1; i < lines.length; i++) {
+        const line = lines[i];
+        if (!line) continue;
+        const cols = line.split(",");
+        const lat = parseFloat(cols[iLat]);
+        const lon = parseFloat(cols[iLon]);
+        if (isNaN(lat) || isNaN(lon)) continue;
+
+        if (cfg.type === "anomalies") {
+          const anom = (cols[iAnom] || "").trim();
+          const pLat = parseFloat(cols[iPrevLat]);
+          const pLon = parseFloat(cols[iPrevLon]);
+          if (anom === "Spoofing" || anom === "Both") {
+            items.push({
+              kind: "SPOOF",
+              lat1: isNaN(pLat) ? lat : pLat,
+              lon1: isNaN(pLon) ? lon : pLon,
+              lat2: lat,
+              lon2: lon
+            });
+          } else {
+            items.push({ kind: "JAM", lat, lon });
+          }
+        } else {
+          const track = cols[iTrack];
+          const isSpoof = cols[iSpoof] && cols[iSpoof].trim() === "1";
+          if (track === lastTrack && lastLat !== null) {
+            items.push({
+              kind: isSpoof ? "SPOOF" : "NORMAL",
+              lat1: lastLat,
+              lon1: lastLon,
+              lat2: lat,
+              lon2: lon
+            });
+          }
+          lastTrack = track;
+          lastLat = lat;
+          lastLon = lon;
         }
       }
-    } catch (err) {
-      lastError += ` | backup.json: ${err.message}`;
-    }
 
-    mode = "OFFLINE";
+      datasetCache[key] = { items, empty: items.length === 0 };
+      return datasetCache[key];
+    } catch (err) {
+      statusMessage = `Error (${cfg.label}): ${err.message}`;
+      return { items: [], error: err.message };
+    }
   }
 
-  function playHistorySnapshot(idx) {
-    if (!historyData.length) return;
-    const snap = historyData[idx];
-    currentTimestamp = snap.ts || 0;
-    if (Array.isArray(snap.ac)) {
-      ingestAircraft(snap.ac);
-    }
-  }
+  async function selectDataset(key) {
+    mode = "DATA";
+    activeDataset = key;
+    updateUIState();
+    clearMemoryLayer();
+    aircraftMap.clear();
+    drawQueue = [];
+    drawCursor = 0;
+    stats = { normal: 0, jam: 0, spoof: 0 };
 
-  function formatTimestamp(ts) {
-    if (!ts) return "";
-    const d = new Date(ts * 1000);
-    const pad = (n) => String(n).padStart(2, "0");
-    return `${pad(d.getDate())}/${pad(d.getMonth() + 1)} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+    if (key === "layers") {
+      statusMessage = "Loading all 4 layers...";
+      const keys = ["traffic", "spoof", "nov", "march"];
+      const results = await Promise.all(keys.map(k => loadCSVDataset(k)));
+      for (const r of results) {
+        if (r && r.items) drawQueue.push(...r.items);
+      }
+      statusMessage = drawQueue.length ? "" : "No data found in layers";
+    } else {
+      const res = await loadCSVDataset(key);
+      if (res.empty) {
+        statusMessage = `${DATASETS[key].label}: file is empty`;
+      } else if (!res.error) {
+        drawQueue = res.items;
+        statusMessage = "";
+      }
+    }
   }
 
   // ==========================================================
-  // ציור מפת ארץ ישראל (שכבת רקע שקטה)
+  // ציור הדרגתי של הנתונים על שכבת הזיכרון (Flight Patterns)
+  // ==========================================================
+  function processDrawQueue() {
+    if (drawCursor >= drawQueue.length) return;
+
+    const batchSize = 2200;
+    const end = Math.min(drawCursor + batchSize, drawQueue.length);
+
+    for (let i = drawCursor; i < end; i++) {
+      const item = drawQueue[i];
+      if (item.kind === "NORMAL") {
+        stats.normal++;
+        const p1 = geoToScreen(item.lat1, item.lon1);
+        const p2 = geoToScreen(item.lat2, item.lon2);
+        if (dist(p1.x, p1.y, p2.x, p2.y) < 180) {
+          etchNormalLine(p1.x, p1.y, p2.x, p2.y);
+        }
+      } else if (item.kind === "JAM") {
+        stats.jam++;
+        // דילול עדין בקבצים ענקיים כדי לשמור על אסתטיקת ערפל ולא כתם אטום
+        if (drawQueue.length > 50000 && i % 4 !== 0) continue;
+        const p = geoToScreen(item.lat, item.lon);
+        etchJammingPoint(p.x, p.y);
+      } else if (item.kind === "SPOOF") {
+        stats.spoof++;
+        const p1 = geoToScreen(item.lat1, item.lon1);
+        const p2 = geoToScreen(item.lat2, item.lon2);
+        etchSpoofFracture(p1.x, p1.y, p2.x, p2.y);
+      }
+    }
+    drawCursor = end;
+  }
+
+  function etchNormalLine(x1, y1, x2, y2) {
+    const [r, g, b] = COLORS.normal;
+    memoryLayer.blendMode(ADD);
+    memoryLayer.stroke(r, g, b, 9);
+    memoryLayer.strokeWeight(2.2);
+    memoryLayer.line(x1, y1, x2, y2);
+
+    memoryLayer.stroke(r, g, b, 30);
+    memoryLayer.strokeWeight(0.6);
+    memoryLayer.line(x1, y1, x2, y2);
+  }
+
+  function etchJammingPoint(x, y) {
+    const [r, g, b] = COLORS.jamming;
+    memoryLayer.blendMode(ADD);
+    memoryLayer.noStroke();
+    memoryLayer.fill(r, g, b, 3);
+    memoryLayer.circle(x + random(-6, 6), y + random(-6, 6), random(10, 24));
+    memoryLayer.fill(r, g, b, 12);
+    memoryLayer.circle(x + random(-10, 10), y + random(-10, 10), random(0.8, 1.6));
+  }
+
+  function etchSpoofFracture(x1, y1, x2, y2) {
+    const [r, g, b] = useGreenSpoof ? COLORS.spoofGreen : COLORS.spoofRed;
+    memoryLayer.blendMode(ADD);
+
+    memoryLayer.stroke(r, g, b, 95);
+    memoryLayer.strokeWeight(0.85);
+    memoryLayer.line(x1, y1, x2, y2);
+
+    memoryLayer.stroke(r, g, b, 130);
+    memoryLayer.strokeWeight(0.8);
+    const s = 5;
+    memoryLayer.line(x2 - s, y2, x2 + s, y2);
+    memoryLayer.line(x2, y2 - s, x2, y2 + s);
+  }
+
+  // ==========================================================
+  // ציור מפת ארץ ישראל
   // ==========================================================
   function drawIsraelMap() {
     push();
@@ -224,19 +418,14 @@
     noFill();
     stroke(COLORS.mapLine[0], COLORS.mapLine[1], COLORS.mapLine[2], 28);
     strokeWeight(0.8);
-    beginShape();
-    for (const [lat, lon] of COAST_NORTH) {
-      const p = geoToScreen(lat, lon);
-      vertex(p.x, p.y);
+    for (const coast of [COAST_NORTH, COAST_SOUTH]) {
+      beginShape();
+      for (const [lat, lon] of coast) {
+        const p = geoToScreen(lat, lon);
+        vertex(p.x, p.y);
+      }
+      endShape();
     }
-    endShape();
-
-    beginShape();
-    for (const [lat, lon] of COAST_SOUTH) {
-      const p = geoToScreen(lat, lon);
-      vertex(p.x, p.y);
-    }
-    endShape();
 
     fill(COLORS.bg[0], COLORS.bg[1], COLORS.bg[2], 220);
     stroke(COLORS.mapLine[0], COLORS.mapLine[1], COLORS.mapLine[2], 45);
@@ -257,7 +446,6 @@
       noStroke();
       fill(COLORS.mapLine[0], COLORS.mapLine[1], COLORS.mapLine[2], 90);
       circle(p.x, p.y, 2.5);
-
       fill(COLORS.mapLine[0], COLORS.mapLine[1], COLORS.mapLine[2], 65);
       if (lm.align === "right") {
         textAlign(RIGHT, CENTER);
@@ -271,258 +459,23 @@
   }
 
   // ==========================================================
-  // ניתוח דאטה: זיהוי טיסה תקינה, Jamming ו-Spoofing
-  // ==========================================================
-  function ingestAircraft(list) {
-    const now = millis();
-    const seenIds = new Set();
-
-    // במצב היסטוריה (כל 15 דקות) מטוס רגיל יכול לעבור ~220 ק"מ בין דגימות
-    const jumpThresholdKm = (mode === "HISTORY") ? 350 : 25;
-
-    for (const raw of list) {
-      if (raw.lat == null || raw.lon == null) continue;
-      const id = raw.hex || raw.flight || String(Math.random());
-      seenIds.add(id);
-
-      const pos = geoToScreen(raw.lat, raw.lon);
-      const prev = aircraftMap.get(id);
-
-      const isJammed = (raw.nic === 0 || raw.nic === undefined || raw.nic < 4);
-
-      let altAnomaly = false;
-      if (typeof raw.alt_baro === "number" && typeof raw.alt_geom === "number") {
-        if (Math.abs(raw.alt_baro - raw.alt_geom) > 1500) altAnomaly = true;
-      }
-
-      let jumpAnomaly = false;
-      if (prev) {
-        const dLat = raw.lat - prev.lat;
-        const dLon = raw.lon - prev.lon;
-        const approxKm = Math.hypot(dLat * 111, dLon * 94);
-        if (approxKm > jumpThresholdKm) {
-          jumpAnomaly = true;
-          etchSpoofFracture(prev.vx, prev.vy, pos.x, pos.y);
-          prev.jumpFrom = { x: prev.vx, y: prev.vy };
-          prev.jumpAlpha = 255;
-        }
-      }
-
-      const isSpoofed = altAnomaly || jumpAnomaly || Boolean(raw._simSpoof);
-      const state = isSpoofed ? "SPOOF" : (isJammed ? "JAM" : "NORMAL");
-
-      if (prev) {
-        prev.lat = raw.lat;
-        prev.lon = raw.lon;
-        prev.tx = pos.x;
-        prev.ty = pos.y;
-        prev.state = state;
-        prev.lastSeen = now;
-        if (jumpAnomaly) {
-          prev.vx = pos.x;
-          prev.vy = pos.y;
-          prev.prevVx = pos.x;
-          prev.prevVy = pos.y;
-        }
-      } else {
-        aircraftMap.set(id, {
-          id,
-          lat: raw.lat,
-          lon: raw.lon,
-          vx: pos.x,
-          vy: pos.y,
-          prevVx: pos.x,
-          prevVy: pos.y,
-          tx: pos.x,
-          ty: pos.y,
-          state,
-          seed: random(1000),
-          jumpFrom: null,
-          jumpAlpha: 0,
-          lastSeen: now
-        });
-      }
-    }
-
-    // הסרת מטוסים שכבר לא נמצאים בדגימה הנוכחית
-    const expireMs = (mode === "HISTORY") ? stepIntervalMs * 1.5 : 35000;
-    for (const [id, ac] of aircraftMap.entries()) {
-      if (!seenIds.has(id) && now - ac.lastSeen > expireMs) {
-        aircraftMap.delete(id);
-      }
-    }
-  }
-
-  // ==========================================================
-  // חריטה קבועה על שכבת הזיכרון (Flight Patterns)
-  // ==========================================================
-  function etchNormalLine(x1, y1, x2, y2) {
-    const [r, g, b] = COLORS.normal;
-    memoryLayer.blendMode(ADD);
-    memoryLayer.stroke(r, g, b, 10);
-    memoryLayer.strokeWeight(2.4);
-    memoryLayer.line(x1, y1, x2, y2);
-
-    memoryLayer.stroke(r, g, b, 34);
-    memoryLayer.strokeWeight(0.65);
-    memoryLayer.line(x1, y1, x2, y2);
-  }
-
-  function etchJammingMist(x, y, seed) {
-    const [r, g, b] = COLORS.jamming;
-    memoryLayer.blendMode(ADD);
-    memoryLayer.noStroke();
-
-    const t = frameCount * 0.02 + seed;
-    const ox = (noise(t, 1) - 0.5) * 28;
-    const oy = (noise(t, 2) - 0.5) * 28;
-
-    memoryLayer.fill(r, g, b, 4);
-    memoryLayer.circle(x + ox, y + oy, random(18, 42));
-
-    for (let i = 0; i < 3; i++) {
-      const ang = random(TWO_PI);
-      const dist = random(4, 26);
-      memoryLayer.fill(r, g, b, random(12, 28));
-      memoryLayer.circle(x + cos(ang) * dist, y + sin(ang) * dist, random(0.8, 1.8));
-    }
-  }
-
-  function etchSpoofFracture(x1, y1, x2, y2) {
-    const [r, g, b] = useGreenSpoof ? COLORS.spoofGreen : COLORS.spoofRed;
-    memoryLayer.blendMode(ADD);
-
-    memoryLayer.stroke(r, g, b, 95);
-    memoryLayer.strokeWeight(0.85);
-    memoryLayer.line(x1, y1, x2, y2);
-
-    memoryLayer.stroke(r, g, b, 130);
-    memoryLayer.strokeWeight(0.8);
-    const s = 6;
-    memoryLayer.line(x2 - s, y2, x2 + s, y2);
-    memoryLayer.line(x2, y2 - s, x2, y2 + s);
-  }
-
-  // ==========================================================
   // לולאת הציור הראשית
   // ==========================================================
   function draw() {
-    if (mode === "SIM" && !isPaused) {
-      updateSimulationContinuous();
-    } else if (mode === "HISTORY" && !isPaused && historyData.length > 0) {
-      if (millis() - lastStepTime >= stepIntervalMs) {
-        lastStepTime = millis();
-        historyIndex++;
-        if (historyIndex >= historyData.length) {
-          historyIndex = 0;
-          aircraftMap.clear(); // מונע מתיחת קווים מסוף השבוע חזרה לתחילתו
-        }
-        playHistorySnapshot(historyIndex);
-      }
-    }
-
     background(...COLORS.bg);
     blendMode(BLEND);
 
-    if (showMap) {
-      drawIsraelMap();
+    if (showMap) drawIsraelMap();
+
+    if (mode === "DATA") {
+      processDrawQueue();
+      image(memoryLayer, 0, 0);
+      if (showHUD) drawSubtleHUD(stats.normal, stats.jam, stats.spoof);
+    } else {
+      updateSimulationContinuous();
+      image(memoryLayer, 0, 0);
+      renderSimAircraft();
     }
-
-    image(memoryLayer, 0, 0);
-
-    let countNormal = 0, countJam = 0, countSpoof = 0;
-
-    for (const ac of aircraftMap.values()) {
-      ac.prevVx = ac.vx;
-      ac.prevVy = ac.vy;
-
-      const ease = (mode === "SIM") ? 0.14 : (mode === "HISTORY" ? 0.12 : 0.03);
-      if (!isPaused) {
-        ac.vx = lerp(ac.vx, ac.tx, ease);
-        ac.vy = lerp(ac.vy, ac.ty, ease);
-      }
-
-      const moved = dist(ac.prevVx, ac.prevVy, ac.vx, ac.vy);
-      const maxEtchStep = (mode === "HISTORY") ? 260 : 80;
-
-      if (ac.state === "NORMAL") {
-        countNormal++;
-        if (!isPaused && moved > 0.15 && moved < maxEtchStep) {
-          etchNormalLine(ac.prevVx, ac.prevVy, ac.vx, ac.vy);
-        }
-        drawLiveNormal(ac);
-      } else if (ac.state === "JAM") {
-        countJam++;
-        if (!isPaused && frameCount % 2 === 0) {
-          etchJammingMist(ac.vx, ac.vy, ac.seed);
-        }
-        drawLiveJamming(ac);
-      } else if (ac.state === "SPOOF") {
-        countSpoof++;
-        if (!isPaused && moved > 0.2 && moved < maxEtchStep) {
-          const [r, g, b] = useGreenSpoof ? COLORS.spoofGreen : COLORS.spoofRed;
-          memoryLayer.blendMode(ADD);
-          memoryLayer.stroke(r, g, b, 45);
-          memoryLayer.strokeWeight(0.8);
-          memoryLayer.line(
-            ac.prevVx + random(-2, 2), ac.prevVy + random(-2, 2),
-            ac.vx + random(-2, 2), ac.vy + random(-2, 2)
-          );
-        }
-        drawLiveSpoofing(ac);
-      }
-    }
-
-    if (showHUD) {
-      drawSubtleHUD(countNormal, countJam, countSpoof);
-    }
-  }
-
-  function drawLiveNormal(ac) {
-    const [r, g, b] = COLORS.normal;
-    noStroke();
-    fill(r, g, b, 45);
-    circle(ac.vx, ac.vy, 7);
-    fill(r, g, b, 230);
-    circle(ac.vx, ac.vy, 2);
-  }
-
-  function drawLiveJamming(ac) {
-    const [r, g, b] = COLORS.jamming;
-    const t = frameCount * 0.018 + ac.seed;
-    noStroke();
-    for (let rad = 64; rad > 14; rad -= 16) {
-      fill(r, g, b, 10);
-      const ox = (noise(t, rad) - 0.5) * 16;
-      const oy = (noise(t + 30, rad) - 0.5) * 16;
-      circle(ac.vx + ox, ac.vy + oy, rad);
-    }
-  }
-
-  function drawLiveSpoofing(ac) {
-    const [r, g, b] = useGreenSpoof ? COLORS.spoofGreen : COLORS.spoofRed;
-
-    if (ac.jumpFrom && ac.jumpAlpha > 5) {
-      stroke(r, g, b, ac.jumpAlpha);
-      strokeWeight(1.3);
-      line(ac.jumpFrom.x, ac.jumpFrom.y, ac.vx, ac.vy);
-      ac.jumpAlpha *= 0.94;
-    }
-
-    for (let i = 0; i < 3; i++) {
-      const gy = ac.vy + random(-18, 18);
-      const gw = random(14, 52);
-      const gx = ac.vx - gw / 2 + random(-10, 10);
-      stroke(r, g, b, random(150, 255));
-      strokeWeight(random(0.8, 1.8));
-      line(gx, gy, gx + gw, gy);
-    }
-
-    stroke(r, g, b, 255);
-    strokeWeight(1.4);
-    const s = 8;
-    line(ac.vx - s, ac.vy, ac.vx + s, ac.vy);
-    line(ac.vx, ac.vy - s, ac.vx, ac.vy + s);
   }
 
   function drawSubtleHUD(n, j, s) {
@@ -532,46 +485,44 @@
     noStroke();
 
     const y = height - 20;
-    let statusLabel = `[${mode}]`;
-    if (mode === "HISTORY") {
-      const timeStr = formatTimestamp(currentTimestamp);
-      const pauseTag = isPaused ? " PAUSED" : "";
-      statusLabel = `[REC ${historyIndex + 1}/${historyData.length} | ${timeStr}${pauseTag}]`;
-    }
+    const tag = mode === "SIM"
+      ? "[SIM]"
+      : `[${activeDataset === "layers" ? "LAYERS (ALL 4)" : DATASETS[activeDataset].label.toUpperCase()}]`;
 
-    fill(mode === "OFFLINE" ? color(255, 140, 60, 220) : color(255, 150));
-    text(statusLabel, 24, y);
+    fill(255, 165);
+    text(tag, 24, y);
 
-    const offset = mode === "HISTORY" ? 275 : 105;
+    const off = 210;
     fill(...COLORS.normal, 180);
-    text(`NORMAL ${n}`, offset, y);
+    text(`NORMAL ${n}`, off, y);
 
     fill(...COLORS.jamming, 220);
-    text(`JAMMING ${j}`, offset + 90, y);
+    text(`JAMMING ${j}`, off + 115, y);
 
     fill(...spoofCol, 240);
-    text(`SPOOFING ${s}`, offset + 190, y);
+    text(`SPOOFING ${s}`, off + 235, y);
 
-    fill(255, 75);
-    textAlign(RIGHT);
-    text("Space: Pause | ←/→: Speed | F: Full | G: Map | M: Rec/Sim | C: Color | X: Clear | H: Hide", width - 24, y);
-    textAlign(LEFT);
-
-    if (mode === "OFFLINE" && lastError) {
+    if (statusMessage) {
       fill(255, 140, 60, 220);
-      textSize(10);
-      text(`ERR: ${lastError}`, 24, y - 18);
+      textAlign(RIGHT);
+      text(statusMessage, width - 24, y);
+      textAlign(LEFT);
+    } else if (mode === "DATA" && drawCursor < drawQueue.length) {
+      const pct = Math.floor((drawCursor / drawQueue.length) * 100);
+      fill(255, 110);
+      textAlign(RIGHT);
+      text(`Rendering ${pct}%`, width - 24, y);
+      textAlign(LEFT);
     }
   }
 
   // ==========================================================
-  // סימולציה ריאליסטית של נתיבי ישראל (מופעלת במקש M)
+  // סימולציה חיה (מצב SIM)
   // ==========================================================
   let simPlanes = [];
   const HUB_TLV = { lat: 32.01, lon: 34.88 };
   const SPOOF_BEIRUT = { lat: 33.82, lon: 35.48 };
   const SPOOF_SEA = { lat: 32.15, lon: 33.90 };
-
   const CORRIDORS = [
     { from: { lat: 32.8, lon: 33.2 }, to: HUB_TLV },
     { from: { lat: 32.1, lon: 33.2 }, to: HUB_TLV },
@@ -584,11 +535,12 @@
 
   function initSimulation() {
     mode = "SIM";
-    lastError = "";
+    statusMessage = "";
+    clearMemoryLayer();
+    aircraftMap.clear();
     simPlanes = [];
-    for (let i = 0; i < 36; i++) {
-      simPlanes.push(createSimPlane("SIM" + i));
-    }
+    for (let i = 0; i < 36; i++) simPlanes.push(createSimPlane("SIM" + i));
+    updateUIState();
   }
 
   function createSimPlane(hex) {
@@ -596,11 +548,8 @@
     const reverse = random() < 0.5;
     const start = reverse ? c.to : c.from;
     const end = reverse ? c.from : c.to;
-
     const spreadLat = random(-0.18, 0.18);
     const spreadLon = random(-0.18, 0.18);
-    const t = random(0, 1);
-
     return {
       hex,
       sLat: start.lat + spreadLat * 0.4,
@@ -608,7 +557,7 @@
       eLat: end.lat + spreadLat,
       eLon: end.lon + spreadLon,
       curveOffset: random(-0.16, 0.16),
-      t,
+      t: random(0, 1),
       speed: random(0.0008, 0.0022),
       spoofTimer: 0,
       spoofTarget: null
@@ -616,22 +565,17 @@
   }
 
   function updateSimulationContinuous() {
-    const batch = [];
-
     for (let i = 0; i < simPlanes.length; i++) {
       const p = simPlanes[i];
       p.t += p.speed;
-
       if (p.t >= 1) {
         aircraftMap.delete(p.hex);
         simPlanes[i] = createSimPlane("SIM_" + frameCount + "_" + i);
         continue;
       }
-
       let lat = lerp(p.sLat, p.eLat, p.t) + sin(p.t * PI) * p.curveOffset;
       let lon = lerp(p.sLon, p.eLon, p.t) + sin(p.t * PI) * (p.curveOffset * 0.7);
-
-      let nic = (lat > 32.55 && lon > 34.45) ? 0 : 9;
+      let isJam = (lat > 32.55 && lon > 34.45);
       let isSpoof = false;
 
       if (p.spoofTimer > 0) {
@@ -647,62 +591,105 @@
         isSpoof = true;
       }
 
-      batch.push({
-        hex: p.hex,
-        lat,
-        lon,
-        nic,
-        alt_baro: 28000,
-        alt_geom: isSpoof ? 36000 : 28050,
-        _simSpoof: isSpoof
-      });
+      const pos = geoToScreen(lat, lon);
+      const prev = aircraftMap.get(p.hex);
+      const state = isSpoof ? "SPOOF" : (isJam ? "JAM" : "NORMAL");
+      if (prev) {
+        prev.tx = pos.x; prev.ty = pos.y; prev.state = state;
+      } else {
+        aircraftMap.set(p.hex, {
+          vx: pos.x, vy: pos.y, prevVx: pos.x, prevVy: pos.y,
+          tx: pos.x, ty: pos.y, state, seed: random(1000)
+        });
+      }
     }
+  }
 
-    ingestAircraft(batch);
+  function renderSimAircraft() {
+    let n = 0, j = 0, s = 0;
+    for (const ac of aircraftMap.values()) {
+      ac.prevVx = ac.vx; ac.prevVy = ac.vy;
+      ac.vx = lerp(ac.vx, ac.tx, 0.14);
+      ac.vy = lerp(ac.vy, ac.ty, 0.14);
+      const moved = dist(ac.prevVx, ac.prevVy, ac.vx, ac.vy);
+
+      if (ac.state === "NORMAL") {
+        n++;
+        if (moved > 0.15 && moved < 80) etchNormalLine(ac.prevVx, ac.prevVy, ac.vx, ac.vy);
+        noStroke(); fill(...COLORS.normal, 220); circle(ac.vx, ac.vy, 2.5);
+      } else if (ac.state === "JAM") {
+        j++;
+        if (frameCount % 2 === 0) etchJammingPoint(ac.vx, ac.vy);
+      } else {
+        s++;
+        if (moved > 0.2 && moved < 80) etchSpoofFracture(ac.prevVx, ac.prevVy, ac.vx, ac.vy);
+      }
+    }
+    if (showHUD) drawSubtleHUD(n, j, s);
   }
 
   // ==========================================================
-  // מקשי שליטה — עובד בעברית ובאנגלית (לפי מיקום פיזי במקלדת)
+  // חיבור הכפתורים (ימין ושמאל) + מקשי מקלדת
   // ==========================================================
+  function bindUI() {
+    document.querySelectorAll("[data-dataset]").forEach(btn => {
+      btn.addEventListener("click", () => selectDataset(btn.dataset.dataset));
+    });
+
+    document.getElementById("btn-mode").addEventListener("click", toggleMode);
+    document.getElementById("btn-map").addEventListener("click", toggleMap);
+    document.getElementById("btn-color").addEventListener("click", toggleColor);
+    document.getElementById("btn-clear").addEventListener("click", () => clearMemoryLayer());
+    document.getElementById("btn-full").addEventListener("click", () => fullscreen(!fullscreen()));
+    document.getElementById("btn-hud").addEventListener("click", toggleHUD);
+  }
+
+  function updateUIState() {
+    document.querySelectorAll("[data-dataset]").forEach(btn => {
+      btn.classList.toggle("active", mode === "DATA" && btn.dataset.dataset === activeDataset);
+    });
+    document.getElementById("btn-mode").textContent = mode === "SIM" ? "Mode: SIM" : "Mode: DATA";
+    document.getElementById("btn-mode").classList.toggle("active", mode === "SIM");
+    document.getElementById("btn-map").textContent = showMap ? "Map: ON" : "Map: OFF";
+    document.getElementById("btn-map").classList.toggle("active", showMap);
+    document.getElementById("btn-color").textContent = useGreenSpoof ? "Spoof: GREEN" : "Spoof: RED";
+  }
+
+  function toggleMode() {
+    if (mode === "SIM") selectDataset(activeDataset);
+    else initSimulation();
+  }
+  function toggleMap() { showMap = !showMap; updateUIState(); }
+  function toggleColor() {
+    useGreenSpoof = !useGreenSpoof;
+    updateUIState();
+    if (mode === "DATA") {
+      clearMemoryLayer();
+      drawCursor = 0;
+      stats = { normal: 0, jam: 0, spoof: 0 };
+    }
+  }
+  function toggleHUD() {
+    showHUD = !showHUD;
+    document.getElementById("panel-right").classList.toggle("hidden", !showHUD);
+    document.getElementById("panel-left").classList.toggle("hidden", !showHUD);
+    document.body.style.cursor = showHUD ? "default" : "none";
+  }
+
   window.addEventListener("keydown", (e) => {
     if (e.metaKey || e.ctrlKey || e.altKey) return;
-
     switch (e.code) {
-      case "Space":      // השהיה / המשך
-        e.preventDefault();
-        isPaused = !isPaused;
-        break;
-      case "ArrowRight": // האצת הניגון
-        stepIntervalMs = Math.max(120, stepIntervalMs - 120);
-        break;
-      case "ArrowLeft":  // האטת הניגון
-        stepIntervalMs = Math.min(2500, stepIntervalMs + 150);
-        break;
-      case "KeyF":       // מסך מלא
-        fullscreen(!fullscreen());
-        break;
-      case "KeyG":       // הצגה/הסתרה של המפה
-        showMap = !showMap;
-        break;
-      case "KeyC":       // החלפת צבע Spoofing (אדום / ירוק)
-        useGreenSpoof = !useGreenSpoof;
-        break;
-      case "KeyH":       // הצגה/הסתרה של שורת הסטטוס
-        showHUD = !showHUD;
-        break;
-      case "KeyX":       // ניקוי שכבת הזיכרון
-        clearMemoryLayer();
-        break;
-      case "KeyM":       // מעבר בין ההקלטה לסימולציה
-        clearMemoryLayer();
-        aircraftMap.clear();
-        isPaused = false;
-        if (mode === "SIM") {
-          loadHistoryData();
-        } else {
-          initSimulation();
-        }
-        break;
+      case "Digit1": selectDataset("march"); break;
+      case "Digit2": selectDataset("nov"); break;
+      case "Digit3": selectDataset("traffic"); break;
+      case "Digit4": selectDataset("spoof"); break;
+      case "Digit5": selectDataset("layers"); break;
+      case "KeyF":   fullscreen(!fullscreen()); break;
+      case "KeyG":   toggleMap(); break;
+      case "KeyC":   toggleColor(); break;
+      case "KeyH":   toggleHUD(); break;
+      case "KeyX":   clearMemoryLayer(); break;
+      case "KeyM":   toggleMode(); break;
     }
   });
 </script>
